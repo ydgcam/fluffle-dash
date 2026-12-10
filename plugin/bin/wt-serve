@@ -1,0 +1,496 @@
+#!/usr/bin/env bash
+# Serve a git worktree of a docker-compose'd app in its own container, next to the main one.
+# Usage:
+#   wt-serve up <service> <worktree> [--slug <slug>]
+#   wt-serve down <service> <worktree|slug>
+#   wt-serve status <service> <worktree|slug>
+#   wt-serve ls
+#   wt-serve conf <service>
+#   wt-serve test <service> [worktree|slug] [-- test args]
+# Per-service settings live in $WT_SERVE_CONF_DIR/<service>.conf (default ~/.config/tk/wt-serve, or the older
+# ~/.config/claude-env/wt-serve when only that one exists).
+# A conf is sourced bash setting: main, image, network, domain, name_prefix, run_args (array),
+# and optionally command (array), state_dirs (array). Strings in run_args/command may use the
+# placeholders {slug} {host} {main} {wt} {state}.
+# For `test`: test_cmd (array) runs in the container (the main checkout's is main_container), and
+# test_reset (array, optional) runs on the host first. Runs of one service are serialized by a lock.
+set -euo pipefail
+
+if [ -n "${WT_SERVE_CONF_DIR:-}" ]; then
+    conf_dir="$WT_SERVE_CONF_DIR"
+elif [ ! -d "$HOME/.config/tk/wt-serve" ] && [ -d "$HOME/.config/claude-env/wt-serve" ]; then
+    conf_dir="$HOME/.config/claude-env/wt-serve"
+else
+    conf_dir="$HOME/.config/tk/wt-serve"
+fi
+state_root="${WT_SERVE_STATE_DIR:-$HOME/.local/state/wt-serve}"
+label="wt-serve"
+
+die() {
+    echo "wt-serve: $*" >&2
+    exit 1
+}
+
+usage() {
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    exit "${1:-0}"
+}
+
+load_conf() {
+    local service="$1"
+    local file="$conf_dir/$service.conf"
+    if [ ! -f "$file" ]; then
+        die "no conf for '$service' at $file (see: wt-serve conf $service)"
+    fi
+    main=""
+    image=""
+    network=""
+    domain=""
+    name_prefix=""
+    run_args=()
+    command=()
+    state_dirs=()
+    main_container=""
+    test_cmd=()
+    test_reset=()
+    # shellcheck disable=SC1090
+    . "$file"
+    local key
+    for key in main image network domain name_prefix; do
+        if [ -z "${!key}" ]; then
+            die "$file: '$key' is not set"
+        fi
+    done
+    main="$(cd "$main" && pwd -P)" || die "$file: main checkout '$main' not found"
+}
+
+slugify() {
+    echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//'
+}
+
+# Default slug: the worktree dir name minus the main checkout's name as a prefix.
+default_slug() {
+    local base
+    base="$(basename "$1")"
+    base="${base#"$(basename "$main")"}"
+    slugify "$base"
+}
+
+abs_dir() {
+    (cd "$1" 2>/dev/null && pwd -P)
+}
+
+# Dies unless <wt> is a linked worktree of the conf's main checkout.
+check_worktree() {
+    local wt="$1"
+    if [ "$wt" = "$main" ]; then
+        die "$wt is the main checkout; it is already served by the main container"
+    fi
+    local wt_common
+    local main_common
+    wt_common="$(cd "$wt" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" && pwd -P)" || die "$wt is not a git worktree"
+    main_common="$(cd "$main" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+    if [ "$wt_common" != "$main_common" ]; then
+        die "$wt is not a worktree of $main"
+    fi
+}
+
+fill() {
+    local s="$1"
+    s="${s//"{slug}"/$slug}"
+    s="${s//"{host}"/$host}"
+    s="${s//"{main}"/$main}"
+    s="${s//"{wt}"/$wt}"
+    s="${s//"{state}"/$state}"
+    printf '%s\n' "$s"
+}
+
+# Docker Desktop can't create a mountpoint inside a bind-mounted worktree, so for each
+# "-v src:dst" nested under the worktree's mount, create an empty placeholder (dir or file,
+# matching src) in the worktree. File stubs must be gitignored; created ones are recorded in {state}/stubs.
+make_stubs() {
+    local root=""
+    local i
+    local n="${#args[@]}"
+    for ((i = 0; i < n - 1; i++)); do
+        case "${args[i]}" in
+            -v | --volume)
+                local spec="${args[i + 1]}"
+                if [ "${spec%%:*}" = "$wt" ]; then
+                    root="${spec#*:}"
+                    root="${root%%:*}"
+                fi
+                ;;
+        esac
+    done
+    if [ -z "$root" ]; then
+        die "run_args must mount {wt} with -v {wt}:<path>"
+    fi
+    : >"$state/stubs"
+    local pass
+    for pass in check create; do
+    for ((i = 0; i < n - 1; i++)); do
+        case "${args[i]}" in
+            -v | --volume) ;;
+            *)
+                continue
+                ;;
+        esac
+        local spec="${args[i + 1]}"
+        local src="${spec%%:*}"
+        local dst="${spec#*:}"
+        dst="${dst%%:*}"
+        case "$dst" in
+            "$root"/*) ;;
+            *)
+                continue
+                ;;
+        esac
+        local rel="${dst#"$root"/}"
+        if [ -e "$wt/$rel" ]; then
+            continue
+        fi
+        if [ "$pass" = check ]; then
+            # An empty dir is invisible to git; a file stub must be gitignored.
+            if [ ! -d "$src" ] && ! git -C "$wt" check-ignore -q --no-index "$rel"; then
+                rm -rf "$state"
+                die "mount target $rel is missing from the worktree and not gitignored; refusing to create it"
+            fi
+            continue
+        fi
+        if [ -d "$src" ]; then
+            mkdir -p "$wt/$rel"
+        else
+            mkdir -p "$(dirname "$wt/$rel")"
+            : >"$wt/$rel"
+        fi
+        printf '%s\n' "$rel" >>"$state/stubs"
+    done
+    done
+}
+
+# Removes placeholders recorded in <state>/stubs if they are still empty.
+remove_stubs() {
+    local st="$1"
+    local w="$2"
+    if [ ! -f "$st/stubs" ] || [ -z "$w" ]; then
+        return 0
+    fi
+    local rel
+    while IFS= read -r rel; do
+        if [ -z "$rel" ]; then
+            continue
+        fi
+        if [ -d "$w/$rel" ]; then
+            # The mount can take a moment to release after docker rm.
+            for _ in 1 2 3; do
+                if rmdir "$w/$rel" 2>/dev/null; then
+                    break
+                fi
+                sleep 1
+            done
+            if [ -d "$w/$rel" ]; then
+                echo "wt-serve: kept non-empty $w/$rel" >&2
+            fi
+        elif [ -f "$w/$rel" ] && [ ! -s "$w/$rel" ]; then
+            rm -f "$w/$rel"
+        fi
+    done <"$st/stubs"
+}
+
+http_code() {
+    curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://$1/" || true
+}
+
+# Finds the labelled container for <service> and <worktree|slug>; prints its name or nothing.
+find_container() {
+    local service="$1"
+    local target="$2"
+    local dir
+    dir="$(abs_dir "$target" || true)"
+    if [ -n "$dir" ]; then
+        docker ps -a --filter "label=$label.service=$service" --filter "label=$label.worktree=$dir" --format '{{.Names}}' | head -n 1
+        return
+    fi
+    docker ps -a --filter "label=$label.service=$service" --filter "name=^${name_prefix}-$(slugify "$target")$" --format '{{.Names}}' | head -n 1
+}
+
+cmd_up() {
+    local service="$1"
+    local target="$2"
+    shift 2
+    slug=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --slug)
+                slug="$(slugify "${2:-}")"
+                shift 2
+                ;;
+            *)
+                die "unknown option: $1"
+                ;;
+        esac
+    done
+    load_conf "$service"
+    wt="$(abs_dir "$target")" || die "worktree '$target' not found"
+    check_worktree "$wt"
+    if [ -z "$slug" ]; then
+        slug="$(default_slug "$wt")"
+    fi
+    if [ -z "$slug" ]; then
+        die "could not derive a slug from $wt; pass --slug"
+    fi
+    host="$slug.$domain"
+    local name="$name_prefix-$slug"
+    state="$state_root/$name"
+
+    local existing
+    existing="$(docker ps -a --filter "name=^${name}$" --format '{{.Names}}|{{.State}}|{{.Label "wt-serve.worktree"}}')"
+    if [ -n "$existing" ]; then
+        local ex_state="${existing#*|}"
+        local ex_wt="${ex_state#*|}"
+        ex_state="${ex_state%%|*}"
+        if [ "$ex_wt" != "$wt" ]; then
+            die "container $name already exists and is not serving $wt (pick another --slug)"
+        fi
+        if [ "$ex_state" != "running" ]; then
+            docker start "$name" >/dev/null
+        fi
+        echo "already up: $name -> http://$host/ ($(http_code "$host"))"
+        return
+    fi
+
+    local d
+    for d in "${state_dirs[@]+"${state_dirs[@]}"}"; do
+        mkdir -p "$state/$d"
+        chmod 700 "$state/$d"
+    done
+    mkdir -p "$state"
+
+    local args=()
+    local a
+    for a in "${run_args[@]+"${run_args[@]}"}"; do
+        args+=("$(fill "$a")")
+    done
+    local cmd=()
+    for a in "${command[@]+"${command[@]}"}"; do
+        cmd+=("$(fill "$a")")
+    done
+
+    make_stubs
+
+    # Compose-built images carry com.docker.compose.* labels; blank them so compose
+    # never counts this container as one of its services.
+    local key
+    for key in $(docker image inspect "$image" --format '{{range $k, $v := .Config.Labels}}{{$k}} {{end}}'); do
+        case "$key" in
+            com.docker.compose.*)
+                args+=(--label "$key=")
+                ;;
+        esac
+    done
+
+    if ! docker run -d --name "$name" --network "$network" \
+        --label "$label.service=$service" \
+        --label "$label.worktree=$wt" \
+        --label "$label.host=$host" \
+        -e "VIRTUAL_HOST=$host" \
+        "${args[@]+"${args[@]}"}" \
+        "$image" "${cmd[@]+"${cmd[@]}"}" >/dev/null; then
+        docker rm -f "$name" >/dev/null 2>&1 || true
+        remove_stubs "$state" "$wt"
+        rm -rf "$state"
+        die "docker run failed for $name"
+    fi
+
+    local code="000"
+    local i
+    for i in $(seq 1 20); do
+        code="$(http_code "$host")"
+        case "$code" in
+            2* | 3* | 4*)
+                break
+                ;;
+        esac
+        sleep 1
+    done
+    case "$code" in
+        2* | 3* | 4*)
+            echo "up: $name -> http://$host/ ($code)"
+            ;;
+        *)
+            echo "wt-serve: $name started but http://$host/ answered $code; check: docker logs $name" >&2
+            exit 2
+            ;;
+    esac
+}
+
+cmd_down() {
+    local service="$1"
+    local target="$2"
+    load_conf "$service"
+    local name
+    name="$(find_container "$service" "$target")"
+    if [ -z "$name" ]; then
+        die "no wt-serve container for $service / $target (wt-serve ls)"
+    fi
+    local w
+    w="$(docker inspect --format '{{index .Config.Labels "wt-serve.worktree"}}' "$name")"
+    docker rm -f "$name" >/dev/null
+    remove_stubs "$state_root/$name" "$w"
+    rm -rf "${state_root:?}/$name"
+    echo "down: $name"
+}
+
+cmd_status() {
+    local service="$1"
+    local target="$2"
+    load_conf "$service"
+    local name
+    name="$(find_container "$service" "$target")"
+    if [ -z "$name" ]; then
+        echo "not served: $service / $target"
+        exit 3
+    fi
+    local row
+    row="$(docker ps -a --filter "name=^${name}$" --format '{{.State}}|{{.Label "wt-serve.host"}}|{{.Label "wt-serve.worktree"}}')"
+    local st="${row%%|*}"
+    local rest="${row#*|}"
+    local h="${rest%%|*}"
+    local w="${rest#*|}"
+    local code="-"
+    if [ "$st" = "running" ]; then
+        code="$(http_code "$h")"
+    fi
+    printf '%s\t%s\thttp://%s/ (%s)\t%s\n' "$name" "$st" "$h" "$code" "$w"
+}
+
+cmd_ls() {
+    docker ps -a --filter "label=$label.service" \
+        --format '{{.Names}}\t{{.State}}\thttp://{{.Label "wt-serve.host"}}/\t{{.Label "wt-serve.worktree"}}'
+}
+
+# Holds a per-service lock (mkdir is atomic) until exit; takes over a lock whose holder died.
+acquire_test_lock() {
+    local lock="$state_root/locks/$1.test"
+    mkdir -p "$state_root/locks"
+    local waited=""
+    local holder
+    while ! mkdir "$lock" 2>/dev/null; do
+        holder="$(cat "$lock/pid" 2>/dev/null || true)"
+        if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+            rm -rf "$lock"
+            continue
+        fi
+        if [ -z "$waited" ]; then
+            echo "wt-serve: waiting for $1 test run (pid ${holder:-?})" >&2
+            waited=1
+        fi
+        sleep 1
+    done
+    echo $$ >"$lock/pid"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$lock'" EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
+
+cmd_test() {
+    local service="$1"
+    shift
+    local target=""
+    if [ $# -gt 0 ] && [ "$1" != "--" ]; then
+        target="$1"
+        shift
+    fi
+    if [ "${1:-}" = "--" ]; then
+        shift
+    fi
+    load_conf "$service"
+    if [ ${#test_cmd[@]} -eq 0 ]; then
+        die "$conf_dir/$service.conf: 'test_cmd' is not set"
+    fi
+    local name
+    if [ -z "$target" ] || [ "$(abs_dir "$target" || true)" = "$main" ]; then
+        if [ -z "$main_container" ]; then
+            die "$conf_dir/$service.conf: 'main_container' is not set"
+        fi
+        name="$main_container"
+    else
+        name="$(find_container "$service" "$target")"
+        if [ -z "$name" ]; then
+            die "no wt-serve container for $service / $target (wt-serve ls)"
+        fi
+    fi
+    if [ "$(docker inspect --format '{{.State.Running}}' "$name" 2>/dev/null)" != "true" ]; then
+        die "container $name is not running"
+    fi
+
+    acquire_test_lock "$service"
+    if [ ${#test_reset[@]} -gt 0 ]; then
+        "${test_reset[@]}" || die "test_reset failed"
+    fi
+    local tty=()
+    if [ -t 0 ] && [ -t 1 ]; then
+        tty=(-it)
+    fi
+    echo "wt-serve: testing in $name" >&2
+    docker exec "${tty[@]+"${tty[@]}"}" "$name" "${test_cmd[@]}" "$@"
+}
+
+cmd_conf() {
+    local file="$conf_dir/$1.conf"
+    if [ -f "$file" ]; then
+        cat "$file"
+        return
+    fi
+    echo "no conf at $file" >&2
+    exit 3
+}
+
+if [ $# -lt 1 ]; then
+    usage 1
+fi
+sub="$1"
+shift
+case "$sub" in
+    up)
+        if [ $# -lt 2 ]; then
+            usage 1
+        fi
+        cmd_up "$@"
+        ;;
+    down)
+        if [ $# -ne 2 ]; then
+            usage 1
+        fi
+        cmd_down "$@"
+        ;;
+    status)
+        if [ $# -ne 2 ]; then
+            usage 1
+        fi
+        cmd_status "$@"
+        ;;
+    ls)
+        cmd_ls
+        ;;
+    conf)
+        if [ $# -ne 1 ]; then
+            usage 1
+        fi
+        cmd_conf "$1"
+        ;;
+    test)
+        if [ $# -lt 1 ]; then
+            usage 1
+        fi
+        cmd_test "$@"
+        ;;
+    -h | --help | help)
+        usage 0
+        ;;
+    *)
+        usage 1
+        ;;
+esac

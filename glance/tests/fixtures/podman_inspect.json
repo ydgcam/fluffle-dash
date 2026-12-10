@@ -1,0 +1,11 @@
+[
+  {"Id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "Name": "web", "Mounts": [
+    {"Type": "volume", "Name": "vol-b", "Source": "/var/lib/containers/storage/volumes/vol-b/_data", "Destination": "/srv/data"},
+    {"Type": "bind", "Source": "/Users/example/site", "Destination": "/srv/site"}
+  ]},
+  {"Id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "Name": "db", "Mounts": [
+    {"Type": "volume", "Name": "vol-b", "Source": "/var/lib/containers/storage/volumes/vol-b/_data", "Destination": "/var/lib/backup"},
+    {"Type": "volume", "Name": "shop-database-volume-long", "Source": "/var/lib/containers/storage/volumes/x/_data", "Destination": "/var/lib/mysql"}
+  ]},
+  {"Id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "Name": "cache", "Mounts": []}
+]

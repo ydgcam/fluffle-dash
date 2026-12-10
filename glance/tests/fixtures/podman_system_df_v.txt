@@ -1,0 +1,15 @@
+Images space usage:
+
+REPOSITORY                 TAG         IMAGE ID      CREATED      SIZE        SHARED SIZE  UNIQUE SIZE  CONTAINERS
+docker.io/library/web      1           0123456789ab  2 weeks ago  828MB       0B           828MB        1
+
+Containers space usage:
+
+CONTAINER ID  IMAGE                                 COMMAND     LOCAL VOLUMES  SIZE        CREATED      STATUS      NAMES
+dddddddddddd  docker.io/library/web:1               nginx       1              25.46kB     2 weeks ago  running     web
+
+Local Volumes space usage:
+
+VOLUME NAME                LINKS       SIZE
+vol-b                      2           150MB
+shop-database-volume-long  1           500MB

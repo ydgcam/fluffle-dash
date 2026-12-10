@@ -1,0 +1,42 @@
+# Workspace root: develop and test both packages against each other from one tree.
+[project]
+name = "fluffle-dash-workspace"
+version = "0"
+requires-python = ">=3.12"
+dependencies = ["fluffle", "glance"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2,<10",
+    "pytest-asyncio>=1.5,<2",
+    "ruff>=0.14",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["fluffle", "glance"]
+
+[tool.uv.sources]
+fluffle = { workspace = true }
+glance = { workspace = true }
+
+# Lets `uv run pytest fluffle/tests glance/tests` run both suites from the repo root, as the README says.
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+# Bug-catching rules only: pyflakes, bugbear and pycodestyle's error classes.
+# Formatting and import order are left to the authors (no `ruff format`).
+select = ["E4", "E7", "E9", "F", "B"]
+ignore = ["B905"]  # zip() without strict=: too noisy for the value it adds here
+
+[tool.ruff.lint.per-file-ignores]
+# conftest puts the source tree on sys.path first; tests use short names and closures freely.
+"*/tests/**" = ["E402", "E741", "B007", "B008", "B023"]

@@ -1,0 +1,4 @@
+{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Image":"mysql:8","Mounts":"shop-database-volume-long,vol-a","Names":"db","Size":"28.4MB (virtual 202MB)","State":"running","Status":"Up 3 hours"}
+
+{"ID":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Image":"nginx:1","Mounts":"/Users/example/site,vol-a","Names":"web","Size":"1.5kB (virtual 190MB)","State":"running","Status":"Up 3 hours"}
+{"ID":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","Image":"redis:7","Mounts":"","Names":"cache","Size":"0B (virtual 40MB)","State":"exited","Status":"Exited (0) 2 days ago"}

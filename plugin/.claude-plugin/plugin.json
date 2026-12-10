@@ -1,0 +1,22 @@
+{
+  "name": "tk",
+  "version": "0.1.0",
+  "description": "Ticket workflow skills: create, start, resume and review tickets and pull requests across Jira, GitHub and Bitbucket, driven by machine-local profiles.",
+  "author": {
+    "name": "Cadence Marick"
+  },
+  "homepage": "https://github.com/ydgcam/fluffle-dash/tree/main/plugin",
+  "repository": "https://github.com/ydgcam/fluffle-dash",
+  "license": "0BSD",
+  "keywords": [
+    "tickets",
+    "jira",
+    "github",
+    "bitbucket",
+    "pull-requests",
+    "workflow"
+  ],
+  "dependencies": [
+    "superpowers@claude-plugins-official"
+  ]
+}

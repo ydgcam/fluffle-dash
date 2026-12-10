@@ -1,0 +1,17 @@
+{
+  "name": "fluffle-dash",
+  "owner": {
+    "name": "Cadence Marick"
+  },
+  "description": "fluffle, glance and the tk ticket workflow plugin for Claude Code.",
+  "allowCrossMarketplaceDependenciesOn": [
+    "claude-plugins-official"
+  ],
+  "plugins": [
+    {
+      "name": "tk",
+      "source": "./plugin",
+      "description": "Ticket workflow skills (start, resume, create, pr-assist, review-pr) with tracker/PR-host adapters and wt-serve."
+    }
+  ]
+}

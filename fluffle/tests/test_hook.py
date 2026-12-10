@@ -1,0 +1,118 @@
+import io
+import json
+import time
+
+import pytest
+
+from fluffle import hook, paths
+
+
+def run_hook(event, payload, monkeypatch, capsys, **kw):
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    code = hook.main([event], **kw)
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+@pytest.fixture(autouse=True)
+def _sock(request, monkeypatch):
+    if "h" in request.fixturenames:
+        monkeypatch.setattr(paths, "socket_path", lambda: request.getfixturevalue("h").sock)
+
+
+async def _fluffle(h):
+    r = await h.call({"op": "new_fluffle", "name": "tooling"})
+    for sid, name in (("s1", "one"), ("s2", "two")):
+        await h.call({"op": "invite", "fluffle_id": r["fluffle_id"], "sid": sid, "name": name})
+    for sid in ("s1", "s2"):
+        await h.call({"op": "drain", "sid": sid})
+
+
+async def _pend(h, sid):
+    await _fluffle(h)
+    r = await h.call({"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "hello"})
+    assert r["ok"], r
+
+
+async def test_stop_exits_2_with_framed_text(h, monkeypatch, capsys):
+    import asyncio
+    await _pend(h, "s2")
+    code, out, err = await asyncio.to_thread(
+        run_hook, "stop", {"session_id": "s2", "hook_event_name": "Stop"}, monkeypatch, capsys)
+    assert code == 2
+    assert "hello" in err
+    assert out == ""
+
+
+async def test_stop_exits_0_when_waiter_exists(h, monkeypatch, capsys):
+    import asyncio
+    await _fluffle(h)
+    first = asyncio.create_task(h.call({"op": "wait", "sid": "s2"}))
+    await asyncio.sleep(0.2)
+    code, out, err = await asyncio.to_thread(
+        run_hook, "stop", {"session_id": "s2"}, monkeypatch, capsys)
+    assert code == 0 and err == ""
+    first.cancel()
+
+
+def test_stop_exits_0_when_daemon_down(shortdir, monkeypatch, capsys):
+    t = time.time()
+    code, out, err = run_hook("stop", {"session_id": "s2"}, monkeypatch, capsys)
+    assert code == 0 and out == "" and err == ""
+    assert time.time() - t < 1
+
+
+async def test_drain_outputs_additional_context_json(h, monkeypatch, capsys):
+    import asyncio
+    await _pend(h, "s2")
+    code, out, err = await asyncio.to_thread(
+        run_hook, "drain",
+        {"session_id": "s2", "hook_event_name": "PostToolUse", "permission_mode": "default"},
+        monkeypatch, capsys)
+    assert code == 0
+    data = json.loads(out)["hookSpecificOutput"]
+    assert data["hookEventName"] == "PostToolUse"
+    assert "hello" in data["additionalContext"]
+
+
+async def test_drain_silent_when_empty(h, monkeypatch, capsys):
+    import asyncio
+    code, out, err = await asyncio.to_thread(
+        run_hook, "drain", {"session_id": "s2", "hook_event_name": "UserPromptSubmit"},
+        monkeypatch, capsys)
+    assert code == 0 and out == "" and err == ""
+
+
+def test_drain_silent_when_daemon_down(shortdir, monkeypatch, capsys):
+    code, out, err = run_hook("drain", {"session_id": "s2"}, monkeypatch, capsys)
+    assert code == 0 and out == ""
+
+
+def test_stop_uses_7000s_timeout_and_mode(monkeypatch, capsys):
+    seen = {}
+
+    def fake(op, *, timeout=5.0):
+        seen["op"], seen["timeout"] = op, timeout
+        return {"ok": True, "text": ""}
+    monkeypatch.setattr(hook.client, "call", fake)
+    code, *_ = run_hook("stop", {"session_id": "s", "permission_mode": "plan"}, monkeypatch, capsys)
+    assert code == 0
+    assert seen["timeout"] == 7000
+    assert seen["op"] == {"op": "wait", "sid": "s", "mode": "plan"}
+
+
+def test_unknown_event_exits_0(monkeypatch, capsys):
+    code, out, err = run_hook("session-start", {"session_id": "s"}, monkeypatch, capsys)
+    assert code == 0 and out == "" and err == ""
+
+
+def test_drain_budget_is_one_second(monkeypatch, capsys):
+    seen = {}
+
+    def fake(op, *, timeout=5.0):
+        seen["timeout"] = timeout
+        return {"ok": True, "text": ""}
+    monkeypatch.setattr(hook.client, "call", fake)
+    code, *_ = run_hook("drain", {"session_id": "s"}, monkeypatch, capsys)
+    assert code == 0 and seen["timeout"] == 1
+    assert hook.DRAIN_BUDGET == 1  # also the SIGALRM budget for the whole call

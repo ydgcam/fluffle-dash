@@ -1,0 +1,59 @@
+{
+  "isLast": true,
+  "issues": [
+    {
+      "key": "DEMO-1",
+      "fields": {
+        "summary": "Wire up the demo widget",
+        "status": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+        "issuetype": {"name": "Story"},
+        "priority": {"name": "High"},
+        "customfield_10016": 3,
+        "customfield_10020": [
+          {"id": 41, "name": "Sprint 41", "state": "closed", "endDate": "2026-11-26T17:00:00.000Z"},
+          {"id": 42, "name": "Sprint 42", "state": "active", "endDate": "2026-12-10T17:00:00.000+10:00"},
+          {"id": 43, "name": "Sprint 43", "state": "active", "endDate": "2026-12-17T07:00:00.000+0000"}
+        ]
+      }
+    },
+    {
+      "key": "DEMO-2",
+      "fields": {
+        "summary": "Fix the demo gadget",
+        "status": {"name": "Done", "statusCategory": {"key": "done"}},
+        "issuetype": {"name": "Bug"},
+        "priority": null,
+        "customfield_10016": 2.5,
+        "customfield_10020": [
+          {"id": 42, "name": "Sprint 42", "state": "active", "endDate": "2026-12-10T17:00:00.000+10:00"}
+        ]
+      }
+    },
+    {
+      "key": "DEMO-3",
+      "fields": {
+        "summary": "Plan the demo roadmap",
+        "status": {"name": "To Do", "statusCategory": {"key": "new"}},
+        "issuetype": {"name": "Task"},
+        "priority": {"name": "Low"},
+        "customfield_10016": null,
+        "customfield_10020": null
+      }
+    },
+    {
+      "key": "DEMO-4",
+      "fields": {
+        "summary": "Odd sprint data",
+        "status": {"name": "To Do", "statusCategory": {"key": "new"}},
+        "issuetype": {"name": "Task"},
+        "priority": {"name": "Medium"},
+        "customfield_10016": "n/a",
+        "customfield_10020": [
+          {"name": "No id", "state": "active"},
+          {"id": 44, "state": "active"},
+          {"id": 45, "name": "Sprint 45", "state": "active", "endDate": "garbage"}
+        ]
+      }
+    }
+  ]
+}

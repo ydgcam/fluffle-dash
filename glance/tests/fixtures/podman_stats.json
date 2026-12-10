@@ -1,0 +1,8 @@
+[
+ {"avg_cpu": 0.61, "block_io": "0B / 0B", "cpu_percent": "0.52%", "cpu_time": "1.2s",
+  "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "mem_percent": "3.41%",
+  "mem_usage": "139.6MB / 4.095GB", "name": "web", "net_io": "1kB / 2kB", "pids": "4"},
+ {"avg_cpu": 0, "block_io": "0B / 0B", "cpu_percent": "0.00%", "cpu_time": "0s",
+  "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "mem_percent": "0.10%",
+  "mem_usage": "4.1MB / 4.095GB", "name": "db", "net_io": "0B / 0B", "pids": "1"}
+]

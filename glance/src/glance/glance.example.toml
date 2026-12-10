@@ -1,0 +1,84 @@
+[refresh]            # seconds
+sessions = 3
+containers = 10      # container list (was refresh.podman, still accepted)
+worktrees = 15
+worktrees_full = 120
+jira = 120           # clamped to >= 60
+reviews = 180        # clamped to >= 60
+available = 300      # clamped to >= 120
+container_stats = 15 # CPU and memory; clamped to >= 10
+container_disk = 60  # disk usage; clamped to >= 30
+
+[worktrees]
+roots = ["~/code"]   # omit to use ticket-profile repo_roots
+exclude = []         # globs
+
+[containers]
+podman = true
+docker = true
+docker_disk_gb = 0   # Docker Desktop's disk limit in GiB; 0 = unknown (no "/ N GiB")
+warn_pct = 80        # totals line turns warning-coloured at this % of capacity (above 0, at most 100; below crit_pct)
+crit_pct = 90        # error-coloured (above 0, at most 100)
+prune_hint_gb = 5    # show "prune?" when reclaimable >= this many GiB; 0 = whenever anything is reclaimable
+# The old podman.enabled and refresh.podman keys still work, with a deprecation warning.
+
+[jira]
+enabled = true
+api_base = "https://api.atlassian.com/ex/jira/00000000-0000-0000-0000-000000000000"
+browse_base = "https://example.atlassian.net/browse/"
+email = "you@example.com"
+token_service = "jira-api-token"
+token_account = ""   # default: $USER
+jql = "assignee = currentUser() AND sprint in openSprints() ORDER BY Rank"
+# Available panel; empty uses default_project below. openSprints() is site-wide, so keep a project clause.
+available_jql = "project = DEMO AND sprint in openSprints() AND assignee is EMPTY AND statusCategory = \"To Do\" ORDER BY Rank"
+sprint_field = ""    # discovered when empty
+points_field = ""    # optional
+dry_run = false
+
+[jira.create]
+default_project = "DEMO"
+default_type = "Story"
+
+[reviews]
+enabled = true
+host = "bitbucket"   # the only supported host
+workspace = "example-workspace"
+repos = ["repo-a", "repo-b"]
+email = "you@example.com"
+token_service = "bitbucket-api-token"
+token_account = ""   # default: $USER
+me_uuid = ""         # discovered from /2.0/user when empty
+# browser: omit to use the system opener (open on macOS, wslview or xdg-open elsewhere), or give an argv list with
+# exactly one "{url}" element, e.g. browser = ["open", "-a", "Firefox", "{url}"].
+# WSL: run the Windows Firefox directly, as an argv list (never cmd.exe, which would re-parse the URL):
+# browser = ["/mnt/c/Program Files/Mozilla Firefox/firefox.exe", "{url}"]
+stale_days = 5
+# task_ttl = 900      # seconds: recheck tasks on PRs hidden by your own unresolved tasks (min 300)
+
+# Swimlane check on the sprint panel: a status cell such as "Ready→Done" when the issue's PRs or local branch say it
+# probably belongs in another column. Needs [jira] and [reviews]. Remove the table (or set enabled = false) to turn it off.
+[sprint_flags]
+enabled = true
+progress_status = "In Progress"
+review_status = "Ready"        # the column a ticket sits in while its PR is reviewed
+done_status = "Done"
+hold_statuses = ["Blocked"]    # never flagged
+
+# Which repo each Jira project's tickets belong to, for the sprint panel's repo column, `g` grouping and repo sort,
+# and for where `t`/`c`/`a` start a session when no local branch names the ticket. The project key wins over a branch
+# for grouping; a branch in another repo still shows on the row. A ticket whose project is not listed goes by its
+# branch, or else into an "unmapped: PROJECT" group. Keep real keys and repo names in your local config only.
+[project_repos]
+DEMO = "repo-a"
+TOOLS = "repo-b"
+
+# The first prompt of each launch shortcut (t start, c resume, a assist on a ticket or your PR, v review). Each is
+# a template with its placeholder exactly once: {key} for a ticket key, {url} for a pull request URL. The defaults
+# are the ticket-kit skills; point them at your own skills or commands, or set one to "" to turn that shortcut off.
+# Where the session starts (and how) comes from the launch modes in ~/.config/fluffle/modes.toml.
+[launch]
+start = "/start-ticket {key}"
+resume = "/resume-ticket {key}"
+assist = "/pr-assist {key}"
+review = "/review-pr {url}"

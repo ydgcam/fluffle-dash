@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Fast path for fluffle hooks (events: stop, drain). Sessions outside a fluffle exit
+# here without ever starting Python.
+# Everything runs inside main, called from the last line: bash parses the whole file
+# before running any of it, so rewriting this file while it runs (an editor saving, a
+# sync) can't make bash execute fragments of the new text.
+main() {
+event="${1:-}"
+case "$event" in stop | drain) ;; *) exit 0 ;; esac
+
+# On when FLUFFLE_ENABLED_FILE exists, if set; otherwise when ~/.config/fluffle/enabled or the older
+# ~/.config/claude-env/fluffle.enabled exists (mirrors fluffle.paths.enabled).
+fluffle_enabled() {
+    if [ -n "${FLUFFLE_ENABLED_FILE:-}" ]; then
+        [ -e "$FLUFFLE_ENABLED_FILE" ]
+    else
+        [ -e "$HOME/.config/fluffle/enabled" ] || [ -e "$HOME/.config/claude-env/fluffle.enabled" ]
+    fi
+}
+fluffle_enabled || exit 0
+
+rt="${FLUFFLE_RUNTIME_DIR:-$HOME/.local/state/fluffle/run}"  # mirrors fluffle.paths
+[ -e "$rt/fluffled.sock" ] || exit 0
+
+payload="$(cat)"
+command -v jq > /dev/null 2>&1 || exit 0
+sid="$(printf '%s' "$payload" | jq -r '.session_id // empty' 2> /dev/null)"
+[ -n "$sid" ] || exit 0
+grep -qxF -- "$sid" "$rt/members" 2> /dev/null || exit 0
+
+# The python to run: FLUFFLE_PYTHON, else the one installed next to this script (a pip
+# or uv install, reached through a symlink), else claude-env's venv. Only claude-env's
+# venv needs PYTHONPATH; an installed copy must not be shadowed by it.
+# Follow the symlink chain by hand: readlink -f is missing from older macOS and BSD.
+src="$0"
+while [ -L "$src" ]; do
+    link="$(readlink "$src")"
+    case "$link" in
+        /*) src="$link" ;;
+        *) src="$(dirname "$src")/$link" ;;
+    esac
+done
+here="$(cd "$(dirname "$src")" && pwd -P)"
+if [ -n "${FLUFFLE_PYTHON:-}" ]; then
+    py="$FLUFFLE_PYTHON"
+    pp="${FLUFFLE_PYTHONPATH:-$HOME/bin/scripts}"
+elif [ -x "$here/python" ]; then
+    py="$here/python"
+    pp="${FLUFFLE_PYTHONPATH:-}"
+else
+    py="$HOME/bin/scripts/env/bin/python"
+    pp="${FLUFFLE_PYTHONPATH:-$HOME/bin/scripts}"
+fi
+printf '%s' "$payload" | PYTHONPATH="$pp" exec "$py" -m fluffle.hook "$event"
+}
+main "$@"; exit

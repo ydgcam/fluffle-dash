@@ -1,0 +1,5 @@
+[
+  {"Type": "Images", "Total": 10, "Active": 3, "RawSize": 3445079923, "RawReclaimable": 2616612955, "TotalCount": 10, "Size": "3.445GB", "Reclaimable": "2.617GB (76%)"},
+  {"Type": "Containers", "Total": 3, "Active": 2, "RawSize": 1025455, "RawReclaimable": 0, "TotalCount": 3, "Size": "1.025MB", "Reclaimable": "0B (0%)"},
+  {"Type": "Local Volumes", "Total": 2, "Active": 2, "RawSize": 650000000, "RawReclaimable": 0, "TotalCount": 2, "Size": "650MB", "Reclaimable": "0B (0%)"}
+]

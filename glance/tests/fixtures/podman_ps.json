@@ -1,0 +1,7 @@
+[
+  {"Created": 1700000000, "Id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "Image": "docker.io/library/web:1",
+   "Labels": {"com.docker.compose.project": "shop"}, "Names": ["web"], "Ports": [{"host_ip": "", "container_port": 80, "host_port": 8080, "range": 1, "protocol": "tcp"}],
+   "StartedAt": 1700000100, "State": "running", "Status": "Up 3 hours"},
+  {"Created": 1700000200, "Id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "Image": "docker.io/library/redis:7",
+   "Labels": null, "Names": ["cache"], "Ports": null, "StartedAt": -62135596800, "State": "exited", "Status": "Exited (0) 2 hours ago"}
+]

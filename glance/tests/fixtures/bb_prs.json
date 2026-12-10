@@ -1,0 +1,85 @@
+{
+  "prs": {
+    "repo-a": [
+      {
+        "id": 1,
+        "title": "Fix the login redirect",
+        "updated_on": "2026-12-02T09:00:00.000000+00:00",
+        "task_count": 2,
+        "links": {"html": {"href": "https://bitbucket.org/example-workspace/repo-a/pull-requests/1"}},
+        "author": {"uuid": "{author-one}"},
+        "reviewers": [{"uuid": "{00000000-0000-0000-0000-000000000000}"}],
+        "participants": [
+          {"user": {"uuid": "{00000000-0000-0000-0000-000000000000}"}, "approved": false, "role": "REVIEWER"}
+        ]
+      },
+      {
+        "id": 2,
+        "title": "Add export button",
+        "updated_on": "2026-11-28T09:00:00.000000+00:00",
+        "task_count": 0,
+        "links": {"html": {"href": "https://bitbucket.org/example-workspace/repo-a/pull-requests/2"}},
+        "author": {"uuid": "{author-one}"},
+        "reviewers": [{"uuid": "{00000000-0000-0000-0000-000000000000}"}],
+        "participants": []
+      },
+      {
+        "id": 3,
+        "title": "My own change",
+        "updated_on": "2026-11-20T09:00:00.000000+00:00",
+        "task_count": 0,
+        "links": {"html": {"href": "https://bitbucket.org/example-workspace/repo-a/pull-requests/3"}},
+        "author": {"uuid": "{00000000-0000-0000-0000-000000000000}"},
+        "reviewers": [{"uuid": "{00000000-0000-0000-0000-000000000000}"}],
+        "participants": []
+      }
+    ],
+    "repo-b": [
+      {
+        "id": 7,
+        "title": "Already approved",
+        "updated_on": "2026-11-21T09:00:00.000000+00:00",
+        "task_count": 0,
+        "links": {"html": {"href": "https://bitbucket.org/example-workspace/repo-b/pull-requests/7"}},
+        "author": {"uuid": "{author-two}"},
+        "reviewers": [{"uuid": "{00000000-0000-0000-0000-000000000000}"}],
+        "participants": [
+          {"user": {"uuid": "{00000000-0000-0000-0000-000000000000}"}, "approved": true, "role": "REVIEWER"}
+        ]
+      },
+      {
+        "id": 8,
+        "title": "Mixed tasks",
+        "updated_on": "2026-11-22T09:00:00.000000+00:00",
+        "task_count": 2,
+        "links": {"html": {"href": "https://bitbucket.org/example-workspace/repo-b/pull-requests/8"}},
+        "author": {"uuid": "{author-two}"},
+        "reviewers": [{"uuid": "{00000000-0000-0000-0000-000000000000}"}],
+        "participants": []
+      },
+      {
+        "id": 9,
+        "title": "Bump deps",
+        "updated_on": "2026-11-30T09:00:00.000000+00:00",
+        "task_count": 1,
+        "links": {"html": {"href": "https://bitbucket.org/example-workspace/repo-b/pull-requests/9"}},
+        "author": {"uuid": "{author-two}"},
+        "reviewers": [{"uuid": "{00000000-0000-0000-0000-000000000000}"}],
+        "participants": []
+      }
+    ]
+  },
+  "tasks": {
+    "repo-a/1": [
+      {"state": "RESOLVED", "pending": false, "creator": {"uuid": "{00000000-0000-0000-0000-000000000000}"}},
+      {"state": "RESOLVED", "pending": false, "creator": {"uuid": "{00000000-0000-0000-0000-000000000000}"}}
+    ],
+    "repo-b/8": [
+      {"state": "RESOLVED", "pending": false, "creator": {"uuid": "{00000000-0000-0000-0000-000000000000}"}},
+      {"state": "UNRESOLVED", "pending": false, "creator": {"uuid": "{00000000-0000-0000-0000-000000000000}"}}
+    ],
+    "repo-b/9": [
+      {"state": "RESOLVED", "pending": false, "creator": {"uuid": "{someone-else}"}}
+    ]
+  }
+}

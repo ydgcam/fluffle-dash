@@ -1,0 +1,3 @@
+[
+  {"Name": "podman-machine-default", "Resources": {"CPUs": 4, "DiskSize": 100, "Memory": 4096}, "State": "running"}
+]

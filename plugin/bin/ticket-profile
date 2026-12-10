@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Resolve and read ticket profiles (machine-local, never synced).
+# Usage:
+#   ticket-profile resolve [--ticket <id>] [--dir <path>] [--remote <url>]   PROFILE <name> <file> | AMBIGUOUS <names...> | NONE
+#     --remote matches a remote or PR url against match_remotes instead of the repo at --dir; paths are not matched
+#   ticket-profile get <name> <key>
+#   ticket-profile notes <name>
+#   ticket-profile list
+set -euo pipefail
+
+# Profiles: $TICKET_PROFILES_DIR, else ~/.config/tk/profiles, else the older ~/.config/claude-env/ticket-profiles
+# when only that one exists.
+if [ -n "${TICKET_PROFILES_DIR:-}" ]; then
+    dir="$TICKET_PROFILES_DIR"
+elif [ ! -d "$HOME/.config/tk/profiles" ] && [ -d "$HOME/.config/claude-env/ticket-profiles" ]; then
+    dir="$HOME/.config/claude-env/ticket-profiles"
+else
+    dir="$HOME/.config/tk/profiles"
+fi
+
+profile_file() {
+    echo "$dir/$1.md"
+}
+
+# Prints a frontmatter value; empty if unset.
+field() {
+    awk -v k="$2" '
+        NR == 1 && $0 == "---" { in_fm = 1; next }
+        in_fm && $0 == "---" { exit }
+        in_fm && index($0, k ":") == 1 { v = substr($0, length(k) + 2); sub(/^ /, "", v); print v; exit }
+    ' "$1"
+}
+
+names() {
+    local f
+    for f in "$dir"/*.md; do
+        if [ -f "$f" ]; then
+            basename "$f" .md
+        fi
+    done
+}
+
+# True if <path> matches any space-separated glob in <globs> (~/ expanded, * crosses /).
+path_matches() {
+    local path="$1"
+    local globs="$2"
+    local home_p
+    home_p="$(cd "$HOME" && pwd -P)"
+    local g
+    local h
+    for g in $globs; do
+        for h in "$HOME" "$home_p"; do
+            # shellcheck disable=SC2088,SC2053  # a literal "~/" in the profile's glob; its right side is a glob on purpose
+            case "$g" in
+                "~/"*)
+                    if [[ "$path" == $h/${g#\~/} ]]; then
+                        return 0
+                    fi
+                    ;;
+                *)
+                    if [[ "$path" == $g ]]; then
+                        return 0
+                    fi
+                    ;;
+            esac
+        done
+    done
+    return 1
+}
+
+cmd_resolve() {
+    local ticket=""
+    local where="$PWD"
+    local given_remote=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --ticket)
+                ticket="$2"
+                shift 2
+                ;;
+            --dir)
+                where="$2"
+                shift 2
+                ;;
+            --remote)
+                given_remote="$2"
+                shift 2
+                ;;
+            *)
+                echo "unknown argument: $1" >&2
+                exit 64
+                ;;
+        esac
+    done
+    where="$(cd "$where" && pwd -P)"
+    local top
+    top="$(git -C "$where" rev-parse --show-toplevel 2>/dev/null || echo "$where")"
+    local remote
+    remote="$(git -C "$where" remote get-url origin 2>/dev/null || true)"
+    if [ -n "$given_remote" ]; then
+        remote="$given_remote"
+    fi
+    local by_repo=""
+    local by_ticket=""
+    local name
+    local f
+    local paths
+    local remotes
+    local pattern
+    for name in $(names); do
+        f="$(profile_file "$name")"
+        paths="$(field "$f" match_paths)"
+        remotes="$(field "$f" match_remotes)"
+        if [ -z "$given_remote" ] && { path_matches "$top" "$paths" || path_matches "$where" "$paths"; }; then
+            by_repo="$by_repo $name"
+        elif [ -n "$remotes" ] && [ -n "$remote" ] && printf '%s\n' "$remote" | grep -qiE -- "$remotes"; then
+            by_repo="$by_repo $name"
+        fi
+        pattern="$(field "$f" ticket_pattern)"
+        if [ -n "$ticket" ] && [ -n "$pattern" ] && printf '%s\n' "$ticket" | grep -qiE -- "$pattern"; then
+            by_ticket="$by_ticket $name"
+        fi
+    done
+    # A ticket ID that names another profile beats the repo match.
+    local pick="$by_repo"
+    if [ -n "$by_ticket" ]; then
+        local both=""
+        for name in $by_repo; do
+            case " $by_ticket " in
+                *" $name "*)
+                    both="$both $name"
+                    ;;
+            esac
+        done
+        pick="$both"
+        if [ -z "$pick" ]; then
+            pick="$by_ticket"
+        fi
+    fi
+    # shellcheck disable=SC2086  # split the space-separated names into arguments on purpose
+    set -- $pick
+    if [ $# -eq 1 ]; then
+        echo "PROFILE $1 $(profile_file "$1")"
+        return 0
+    fi
+    if [ $# -gt 1 ]; then
+        echo "AMBIGUOUS $*"
+        exit 2
+    fi
+    echo "NONE"
+    exit 1
+}
+
+require_profile() {
+    if [ ! -f "$(profile_file "$1")" ]; then
+        echo "no profile named '$1' in $dir" >&2
+        exit 1
+    fi
+}
+
+case "${1:-}" in
+    resolve)
+        shift
+        cmd_resolve "$@"
+        ;;
+    get)
+        require_profile "${2:?usage: ticket-profile get <name> <key>}"
+        field "$(profile_file "$2")" "${3:?usage: ticket-profile get <name> <key>}"
+        ;;
+    notes)
+        require_profile "${2:?usage: ticket-profile notes <name>}"
+        awk 'NR == 1 && $0 == "---" { in_fm = 1; next } in_fm && $0 == "---" { in_fm = 0; next } !in_fm' "$(profile_file "$2")"
+        ;;
+    list)
+        names
+        ;;
+    *)
+        sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+        exit 64
+        ;;
+esac

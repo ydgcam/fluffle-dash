@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Validate a pull request browse URL and find its local clone.
+# Usage:
+#   pr-url parse <url>                  host= owner= repo= number= url= remote= (one per line); exit 64 if not a PR url
+#   pr-url find-clone <url> <root>...   paths of git clones under <root>s whose origin is the PR's repo; exit 1 if none
+set -euo pipefail
+
+NAME='[A-Za-z0-9_][A-Za-z0-9_.-]*'
+# Anything after the PR number: a sub-page (/files, /diff, /commits/<sha>), a trailing slash, a query or a fragment.
+TAIL='(/[A-Za-z0-9_./-]*)?([?#][A-Za-z0-9_.=&%#-]*)?'
+GITHUB_RE="^https://github\\.com/($NAME)/($NAME)/pull/([1-9][0-9]*)$TAIL\$"
+BITBUCKET_RE="^https://bitbucket\\.org/($NAME)/($NAME)/pull-requests/([1-9][0-9]*)$TAIL\$"
+
+host=""
+owner=""
+repo=""
+number=""
+
+bad_url() {
+    echo "not a PR url: expected https://github.com/<owner>/<repo>/pull/<n> or https://bitbucket.org/<workspace>/<repo>/pull-requests/<n>" >&2
+    echo "not a PR url"
+    exit 64
+}
+
+parse_url() {
+    local url="$1"
+    if [[ "$url" =~ $GITHUB_RE ]]; then
+        host=github
+    elif [[ "$url" =~ $BITBUCKET_RE ]]; then
+        host=bitbucket
+    else
+        bad_url
+    fi
+    owner="${BASH_REMATCH[1]}"
+    repo="${BASH_REMATCH[2]}"
+    number="${BASH_REMATCH[3]}"
+    case "$repo" in
+        *.git)
+            repo="${repo%.git}"
+            ;;
+    esac
+    if [ -z "$repo" ] || [ "$repo" = "." ] || [ "$repo" = ".." ] || [ "$owner" = "." ] || [ "$owner" = ".." ]; then
+        bad_url
+    fi
+}
+
+domain() {
+    if [ "$host" = github ]; then
+        echo github.com
+    else
+        echo bitbucket.org
+    fi
+}
+
+canonical() {
+    if [ "$host" = github ]; then
+        echo "https://github.com/$owner/$repo/pull/$number"
+    else
+        echo "https://bitbucket.org/$owner/$repo/pull-requests/$number"
+    fi
+}
+
+# "host/owner/repo", lowercased, from any origin url form (scp-like, ssh://, https:// with or without user@, .git).
+normalize_remote() {
+    local r="$1"
+    r="${r#*://}"
+    r="${r#*@}"
+    r="${r/://}"
+    r="${r%/}"
+    r="${r%.git}"
+    printf '%s\n' "$r" | tr '[:upper:]' '[:lower:]'
+}
+
+cmd_parse() {
+    parse_url "${1:-}"
+    echo "host=$host"
+    echo "owner=$owner"
+    echo "repo=$repo"
+    echo "number=$number"
+    echo "url=$(canonical)"
+    echo "remote=$(domain)/$owner/$repo"
+}
+
+cmd_find_clone() {
+    parse_url "${1:-}"
+    shift
+    local want
+    want="$(printf '%s\n' "$(domain)/$owner/$repo" | tr '[:upper:]' '[:lower:]')"
+    local found=""
+    local root
+    local gitdir
+    local clone
+    local origin
+    for root in "$@"; do
+        # shellcheck disable=SC2088  # matching a literal "~" from the profile's repo_roots, then expanding it
+        case "$root" in
+            "~")
+                root="$HOME"
+                ;;
+            "~/"*)
+                root="$HOME/${root#\~/}"
+                ;;
+        esac
+        if [ ! -d "$root" ]; then
+            continue
+        fi
+        # A clone has a .git directory; a worktree has a .git file and is skipped.
+        while IFS= read -r gitdir; do
+            clone="${gitdir%/.git}"
+            origin="$(git -C "$clone" remote get-url origin 2>/dev/null || true)"
+            if [ -n "$origin" ] && [ "$(normalize_remote "$origin")" = "$want" ]; then
+                found="$found$clone"$'\n'
+            fi
+        done < <(find "$root" -maxdepth 5 \( -name node_modules -o -name vendor \) -prune -o -type d -name .git -print 2>/dev/null)
+    done
+    if [ -z "$found" ]; then
+        exit 1
+    fi
+    printf '%s' "$found" | sort -u
+}
+
+case "${1:-}" in
+    parse)
+        shift
+        cmd_parse "$@"
+        ;;
+    find-clone)
+        shift
+        cmd_find_clone "$@"
+        ;;
+    *)
+        sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
+        exit 64
+        ;;
+esac

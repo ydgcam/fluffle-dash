@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# fluffle launcher: the only thing that starts fluffled. Starts it if needed, then
+# runs the switchboard. `fluffle --stop` asks fluffled to exit.
+# Everything runs inside main, called from the last line: bash parses the whole file
+# before running any of it, so rewriting this file while it runs (an editor saving, a
+# sync) can't make bash execute fragments of the new text.
+main() {
+# The python to run: FLUFFLE_PYTHON, else the one installed next to this script (a pip
+# or uv install, reached through a symlink), else claude-env's venv. Only claude-env's
+# venv needs PYTHONPATH; an installed copy must not be shadowed by it.
+# Follow the symlink chain by hand: readlink -f is missing from older macOS and BSD.
+src="$0"
+while [ -L "$src" ]; do
+    link="$(readlink "$src")"
+    case "$link" in
+        /*) src="$link" ;;
+        *) src="$(dirname "$src")/$link" ;;
+    esac
+done
+here="$(cd "$(dirname "$src")" && pwd -P)"
+if [ -n "${FLUFFLE_PYTHON:-}" ]; then
+    py="$FLUFFLE_PYTHON"
+    pp="${FLUFFLE_PYTHONPATH:-$HOME/bin/scripts}"
+elif [ -x "$here/python" ]; then
+    py="$here/python"
+    pp="${FLUFFLE_PYTHONPATH:-}"
+else
+    py="$HOME/bin/scripts/env/bin/python"
+    pp="${FLUFFLE_PYTHONPATH:-$HOME/bin/scripts}"
+fi
+if [ ! -x "$py" ]; then
+    echo "fluffle: python venv not found at $py; run setup" >&2
+    exit 1
+fi
+
+# Mirrors fluffle.paths: one fixed location, whatever XDG_RUNTIME_DIR says.
+rt="${FLUFFLE_RUNTIME_DIR:-$HOME/.local/state/fluffle/run}"
+sock="$rt/fluffled.sock"
+state="${FLUFFLE_STATE_DIR:-$HOME/.local/state/fluffle}"
+
+# Succeeds when something is listening on the socket.
+alive() {
+    [ -S "$sock" ] || return 1
+    "$py" -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(sys.argv[1])
+except OSError:
+    sys.exit(1)
+' "$sock" 2> /dev/null
+}
+
+# --stop works even when fluffle is off, so turning fluffle off can be finished.
+if [ "${1:-}" = "--stop" ]; then
+    if ! alive; then
+        echo "fluffled is not running"
+        exit 0
+    fi
+    # Exit 3 with fluffled's reason on stdout when fluffled refuses (e.g. operator only).
+    reason=$("$py" -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(3)
+s.connect(sys.argv[1])
+s.sendall(b"{\"op\": \"shutdown\"}\n")
+try:
+    resp = json.loads(s.recv(4096))
+except ValueError:
+    sys.exit(0)
+if isinstance(resp, dict) and resp.get("ok") is False:
+    print(" ".join(str(resp.get("error", "unknown error")).split())[:200])
+    sys.exit(3)
+' "$sock" 2> /dev/null)
+    if [ "$?" -eq 3 ]; then
+        echo "fluffle: fluffled refused to stop: $reason" >&2
+        exit 1
+    fi
+    for _ in $(seq 1 30); do
+        [ -e "$sock" ] || break
+        sleep 0.1
+    done
+    if [ -e "$sock" ]; then
+        echo "fluffle: fluffled did not stop" >&2
+        exit 1
+    fi
+    echo "fluffled stopped"
+    exit 0
+fi
+
+# Any argument is a subcommand: fluffle/cli.py talks to a running fluffled and never
+# starts one (a typo gets a usage error, not a daemon and a TUI).
+if [ "$#" -gt 0 ]; then
+    PYTHONPATH="$pp" exec "$py" -m fluffle.cli "$@"
+fi
+
+# On when FLUFFLE_ENABLED_FILE exists, if set; otherwise when ~/.config/fluffle/enabled or the older
+# ~/.config/claude-env/fluffle.enabled exists (mirrors fluffle.paths.enabled).
+fluffle_enabled() {
+    if [ -n "${FLUFFLE_ENABLED_FILE:-}" ]; then
+        [ -e "$FLUFFLE_ENABLED_FILE" ]
+    else
+        [ -e "$HOME/.config/fluffle/enabled" ] || [ -e "$HOME/.config/claude-env/fluffle.enabled" ]
+    fi
+}
+if ! fluffle_enabled; then
+    echo "fluffle is off on this machine: touch ~/.config/fluffle/enabled to turn it on" >&2
+    exit 1
+fi
+
+# Private: the DB under $state holds message bodies.
+mkdir -p "$state" "$rt" || exit 1
+chmod 700 "$state" "$rt" || exit 1
+
+if ! alive; then
+    # Stale leftovers are removed by the daemon itself, under its lock.
+    export PYTHONPATH="$pp"
+    if command -v setsid > /dev/null 2>&1; then
+        setsid nohup "$py" -m fluffle.daemon >> "$state/fluffled.log" 2>&1 < /dev/null &
+    else
+        nohup "$py" -m fluffle.daemon >> "$state/fluffled.log" 2>&1 < /dev/null &
+    fi
+    for _ in $(seq 1 30); do
+        alive && break
+        sleep 0.1
+    done
+    if ! alive; then
+        echo "fluffle: fluffled did not start; see $state/fluffled.log" >&2
+        exit 1
+    fi
+fi
+
+# The workspace: tmux with the switchboard and the Big Bun, or the switchboard alone.
+PYTHONPATH="$pp" exec "$py" -m fluffle.workspace
+}
+main "$@"; exit
