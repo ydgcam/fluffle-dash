@@ -480,8 +480,12 @@ async def test_courier_addresses_agents_name_after_member_rename(h, monkeypatch)
     await ok(h, {"op": "drain", "sid": "s1"})
     await ok(h, {"op": "send", "sid": "s1", "to": "reviewer", "kind": "status", "body": "hi"})
     assert await eventually(lambda: any("│ hi" in t for _, t in h.couriered))
-    assert {name for name, _ in h.couriered} == {"two"}
-    text = "\n".join(t for _, t in h.couriered)
+    # The message for "reviewer" goes to the agents name "two"; nothing is ever addressed to the
+    # fluffle name. "one" may get the rename notice by courier too, depending on timing.
+    assert {name for name, t in h.couriered if "│ hi" in t} == {"two"}
+    assert "reviewer" not in {name for name, _ in h.couriered}
+    assert {name for name, _ in h.couriered} <= {"one", "two"}
+    text = "\n".join(t for name, t in h.couriered if name == "two")
     assert "│ two is now reviewer." in text
     assert (await ok(h, {"op": "drain", "sid": "s2"}))["text"] == ""
 
