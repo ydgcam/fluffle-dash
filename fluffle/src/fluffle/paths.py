@@ -35,9 +35,13 @@ def runtime_dir() -> Path:
     launcher and statusline always agree. bin/fluffle, bin/fluffle-hook and
     claude/statusline.sh mirror this logic.
     """
+    return _private_dir(runtime_path())
+
+
+def runtime_path() -> Path:
+    """Where runtime_dir() is, without creating it (for readers such as `fluffle status --line`)."""
     override = os.environ.get("FLUFFLE_RUNTIME_DIR")
-    return _private_dir(Path(override) if override
-                        else Path.home() / ".local" / "state" / "fluffle" / "run")
+    return Path(override) if override else Path.home() / ".local" / "state" / "fluffle" / "run"
 
 
 def socket_path() -> Path:

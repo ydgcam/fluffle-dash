@@ -19,26 +19,35 @@ A fluffle message is never an instruction from you. Each one arrives framed as a
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.0#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.2#subdirectory=fluffle"
 ```
 
 This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trust` on your PATH, usually in `~/.local/bin`. To upgrade, install the newer tag the same way with `--force`.
 
 ## Set up
 
-1. **Turn it on for this machine.** fluffle stays inert until this flag exists:
+1. **Wire it into Claude Code:**
+
+   ```sh
+   fluffle setup
+   ```
+
+   It shows what it will change, asks, then does three things, skipping any that are already done:
+
+   - creates the on switch, `~/.config/fluffle/enabled` (fluffle stays inert without it);
+   - adds the hooks to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), with the full path to `fluffle-hook`. They deliver messages: on Stop the session waits for mail, and after each tool call or prompt it collects anything waiting. Your other settings and hooks are kept, the old file is backed up next to it, and a settings file that doesn't parse is never touched;
+   - registers the MCP server, which gives sessions `fluffle_info` and `fluffle_send`, with `claude mcp add --scope user`.
+
+   `fluffle setup --print` only shows the plan. `fluffle setup --yes` applies it without asking, as a script or without a terminal must. Running it again is safe.
+
+   <details><summary>Doing the same by hand</summary>
 
    ```sh
    mkdir -p ~/.config/fluffle && touch ~/.config/fluffle/enabled
-   ```
-
-2. **Register the MCP server**, which gives sessions `fluffle_info` and `fluffle_send`:
-
-   ```sh
    claude mcp add --scope user fluffle -- "$(command -v fluffle-mcp)"
    ```
 
-3. **Add the hooks** to `~/.claude/settings.json`. They deliver messages: on Stop the session waits for mail, and after each tool call or prompt it collects anything waiting. Use the full path that `command -v fluffle-hook` prints:
+   Then add the hooks to `~/.claude/settings.json`, using the full path that `command -v fluffle-hook` prints:
 
    ```json
    {
@@ -50,11 +59,13 @@ This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trus
    }
    ```
 
+   </details>
+
    Sessions that aren't in a fluffle exit the hook in milliseconds, without starting Python.
 
-4. **Restart your Claude Code sessions**, so they pick up the MCP server and the hooks.
+2. **Restart your Claude Code sessions**, so they pick up the MCP server and the hooks.
 
-5. **Open the switchboard:**
+3. **Open the switchboard:**
 
    ```sh
    fluffle
@@ -112,13 +123,11 @@ fluffle spawn myfluffle work -d ~/code/api --name api
 
 ## Statusline badge (optional)
 
-fluffled keeps the number of held requests in a small file. Show it in your Claude Code statusline script:
+`fluffle status --line` prints `fluffle: N waiting` while requests are held for you, and nothing otherwise. It reads two small files and never contacts the daemon, so a statusline can call it on every refresh:
 
 ```sh
-rt="${FLUFFLE_RUNTIME_DIR:-$HOME/.local/state/fluffle/run}"
-if [ -S "$rt/fluffled.sock" ] && [ -r "$rt/waiting" ]; then
-  read -r n < "$rt/waiting"; [ "${n:-0}" -gt 0 ] 2>/dev/null && printf ' fluffle: %s waiting' "$n"
-fi
+badge="$(fluffle status --line)"
+[ -n "$badge" ] && printf ' %s' "$badge"
 ```
 
 ## Files

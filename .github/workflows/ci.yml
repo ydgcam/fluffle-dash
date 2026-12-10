@@ -46,22 +46,24 @@ jobs:
       - name: bats fluffle
         working-directory: fluffle
         run: bats tests/fluffle.bats < /dev/null
+      - name: bats plugin (bash 3.2)
+        if: runner.os == 'macOS'
+        run: bats plugin/tests < /dev/null
 
   plugin:
-    # The tk ticket-kit plugin: its bats tests on bash 5 (Linux) and bash 3.2 (macOS), and its manifests.
+    # The tk ticket-kit plugin: its bats tests on bash 5 and its manifests. Its bash 3.2 (macOS) run is a step of
+    # the macOS test job, so the workflow waits on one macOS runner rather than two (hosted macOS capacity is
+    # scarce; a second job has been cancelled unstarted).
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: system tools (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y bats jq
-      - name: system tools (macOS)
-        if: runner.os == 'macOS'
-        run: brew install bats-core jq
       - run: bats plugin/tests < /dev/null
       - name: manifests parse
         run: |

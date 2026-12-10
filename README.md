@@ -14,7 +14,7 @@ glance depends on fluffle. tk is independent of both, but it is what glance's la
 
 ```sh
 # fluffle (also installed by glance)
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.0#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.2#subdirectory=fluffle"
 
 # glance
 uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.0#subdirectory=glance"
@@ -24,7 +24,7 @@ claude plugin marketplace add ydgcam/fluffle-dash
 claude plugin install tk@fluffle-dash
 ```
 
-Then follow each tool's *Set up* section, and run `glance doctor`.
+Then run `fluffle setup` (the on switch, hooks and MCP server; see fluffle's *Set up*), follow glance's and tk's *Set up* sections, and run `glance doctor`.
 
 ## Shared configuration
 

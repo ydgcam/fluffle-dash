@@ -7,10 +7,11 @@ import argparse
 import contextlib
 import json
 import os
+import stat
 import sys
 import traceback
 
-from . import client, naming
+from . import client, naming, paths, setup
 from .text import full_text, hidden_count, plain
 
 LOG_DEFAULT = 20
@@ -56,7 +57,12 @@ def _parser() -> argparse.ArgumentParser:
                                 epilog=JSON_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("status", help="fluffles, members and the held count")
-    s.add_argument("--json", action="store_true", help="machine-readable; see `fluffle --help`")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--json", action="store_true", help="machine-readable; see `fluffle --help`")
+    g.add_argument("--line", action="store_true",
+                   help="one line for a statusline: 'fluffle: N waiting', or nothing (no daemon call, any user)")
+    sub.add_parser("setup", help="wire fluffle into Claude Code here: the on switch, hooks, MCP server "
+                   "(`fluffle setup --help`)", add_help=False)
     s = sub.add_parser("held", help="requests waiting for you, with full bodies")
     s.add_argument("--json", action="store_true", help="machine-readable; see `fluffle --help`")
     s = sub.add_parser("approve", help="approve a held request")
@@ -299,6 +305,26 @@ def _spawn(args, st: dict, call, spawner, out, err, modes=None) -> int:
     return 0 if result.joined else 1
 
 
+def status_line() -> str:
+    """'fluffle: N waiting\n' while fluffle is on, fluffled's socket exists and N > 0; otherwise ''.
+
+    Reads two small files and never contacts fluffled, so a statusline can run it every second, as any user,
+    without a terminal. claude-env's statusline.sh does the same in bash.
+    """
+    if not paths.enabled():
+        return ""
+    rt = paths.runtime_path()
+    try:
+        if not stat.S_ISSOCK((rt / "fluffled.sock").stat().st_mode):
+            return ""
+        text = (rt / "waiting").read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    if not text.isdigit() or int(text) == 0:
+        return ""
+    return f"fluffle: {int(text)} waiting\n"
+
+
 def main(argv=None, *, call=client.call, stdin=None, stdout=None, stderr=None, spawner=_spawner,
          modes=None) -> int:
     stdin, stdout, stderr = stdin or sys.stdin, stdout or sys.stdout, stderr or sys.stderr
@@ -309,10 +335,16 @@ def main(argv=None, *, call=client.call, stdin=None, stdout=None, stderr=None, s
 
 
 def _main(argv, call, stdin, stdout, stderr, spawner=_spawner, modes=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["setup"]:  # local only: never talks to fluffled, works while fluffle is off
+        return setup.main(argv[1:], stdin=stdin, stdout=stdout, stderr=stderr)
     try:
-        args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
+        args = _parser().parse_args(argv)
     except SystemExit as e:  # argparse already printed usage
         return 2 if e.code else 0
+    if args.cmd == "status" and args.line:
+        stdout.write(status_line())
+        return 0
     if args.cmd == "bigbun":
         return _bigbun_new(stdout, stderr, call, args.yes, stdin)
     try:

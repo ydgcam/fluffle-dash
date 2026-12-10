@@ -236,7 +236,7 @@ wheels = [
 
 [[package]]
 name = "fluffle"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "fluffle" }
 dependencies = [
     { name = "mcp" },
