@@ -22,7 +22,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from fluffle import brief, paths, peer
+from fluffle import brief, compat, paths, peer
 from fluffle.digest import DigestEvent, format_body
 from fluffle.classify import looks_like_request
 from fluffle.common import write_atomic
@@ -130,13 +130,8 @@ class OpError(Exception):
 
 
 def claude_agents() -> list[dict]:
-    """Live sessions from `claude agents --json`; raises on any failure."""
-    out = subprocess.run(["claude", "agents", "--json"], capture_output=True,
-                         text=True, timeout=30, check=True).stdout
-    rows = json.loads(out)
-    if not isinstance(rows, list):
-        raise ValueError("claude agents --json did not return a list")
-    return rows
+    """Live sessions from `claude agents --json` (fluffle.compat); raises on any failure."""
+    return compat.list_agents()
 
 
 GUARD = Path(__file__).resolve().with_name("courier_guard.py")

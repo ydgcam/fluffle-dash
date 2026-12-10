@@ -1,0 +1,180 @@
+"""Every place fluffle and glance depend on Claude Code internals, in one module.
+
+Claude Code documents its hooks, but several things fluffle and glance rely on are not documented interfaces and can
+change in any release:
+
+- `claude agents --json`: the live-session listing (daemon, glance's sessions pane, the switchboard).
+- `~/.claude.json` `projects["<dir>"].hasTrustDialogAccepted`: workspace trust (fluffle.trust).
+- `CLAUDE_CODE_SESSION_ID`: the session id in an MCP server's environment (fluffle.mcp_server).
+- `<config dir>/projects/*/<sid>.jsonl`: a session's transcript, whose presence means `--resume` works (bigbun).
+- The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
+  on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
+
+Each touchpoint has a fixture test (tests/test_compat.py) built from a scrubbed real sample, and `glance doctor`
+reports the running Claude Code version against TESTED_WITH. When Claude Code changes one of these, this module and
+its fixtures are what changes.
+"""
+
+import json
+import os
+import re
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+# The Claude Code release these touchpoints were last checked against (`claude --version`).
+TESTED_WITH = "2.1.341"
+
+# --- claude agents --json -----------------------------------------------------------------------------------------
+
+AGENTS_ARGV = ["claude", "agents", "--json"]
+AGENTS_TIMEOUT = 30
+
+
+class AgentsError(Exception):
+    """`claude agents --json` failed or returned something that isn't a session listing."""
+
+
+def _int(v) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _num(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def normalize_agent(row: dict) -> dict | None:
+    """One listing row with every field fluffle and glance read, in Claude Code's own key names and fixed types.
+
+    `status` is an interactive session's activity (busy/idle) and `state` a background one's; `activity` holds
+    whichever applies. `id` is the short id `claude attach`/`claude stop` take (background sessions only).
+    A row without a string sessionId is dropped (None).
+    """
+    if not isinstance(row, dict) or not isinstance(row.get("sessionId"), str) or not row["sessionId"]:
+        return None
+    kind = row.get("kind") if isinstance(row.get("kind"), str) else ""
+    first, second = ("state", "status") if kind == "background" else ("status", "state")
+    activity = row.get(first) if isinstance(row.get(first), str) else row.get(second)
+    return {
+        "sessionId": row["sessionId"],
+        "pid": _int(row.get("pid")),
+        "cwd": row.get("cwd") if isinstance(row.get("cwd"), str) else "",
+        "name": row.get("name") if isinstance(row.get("name"), str) else "",
+        "kind": kind,
+        "status": row.get("status") if isinstance(row.get("status"), str) else "",
+        "state": row.get("state") if isinstance(row.get("state"), str) else "",
+        "activity": activity if isinstance(activity, str) else "",
+        "startedAt": _num(row.get("startedAt")),
+        "id": row.get("id") if isinstance(row.get("id"), str) else "",
+    }
+
+
+def parse_agents(text: str) -> list[dict]:
+    """Normalized rows from `claude agents --json` output; AgentsError when it isn't a JSON list."""
+    try:
+        rows = json.loads(text)
+    except ValueError as e:
+        raise AgentsError("claude agents: unreadable output") from e
+    if not isinstance(rows, list):
+        raise AgentsError("claude agents: unexpected output")
+    return [r for r in (normalize_agent(row) for row in rows) if r is not None]
+
+
+def list_agents(run: Callable = subprocess.run) -> list[dict]:
+    """Run `claude agents --json` and parse it; raises on any failure."""
+    out = run(AGENTS_ARGV, capture_output=True, text=True, timeout=AGENTS_TIMEOUT, check=True).stdout
+    return parse_agents(out)
+
+
+# --- ~/.claude.json workspace trust -------------------------------------------------------------------------------
+
+TRUST_FLAG = "hasTrustDialogAccepted"
+
+
+def claude_json_path() -> Path:
+    return Path.home() / ".claude.json"
+
+
+def projects_of(data) -> dict | None:
+    """The `projects` object of a parsed ~/.claude.json, or None when the file isn't the expected shape."""
+    if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
+        return None
+    return data["projects"]
+
+
+# --- session identity in an MCP server ----------------------------------------------------------------------------
+
+SESSION_ID_ENV = "CLAUDE_CODE_SESSION_ID"
+
+
+def session_id_from_env(env=None) -> str:
+    """The calling session's id, as Claude Code sets it for MCP servers; "" when absent."""
+    return str((os.environ if env is None else env).get(SESSION_ID_ENV, "")).strip()
+
+
+# --- transcripts --------------------------------------------------------------------------------------------------
+
+
+def config_dir(env=None) -> Path:
+    env = os.environ if env is None else env
+    return Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def has_transcript(sid: str, env=None) -> bool:
+    """Whether Claude Code has a transcript for `sid`, so `claude --resume sid` works."""
+    if not sid or "/" in sid or sid.startswith("."):
+        return False
+    return any((config_dir(env) / "projects").glob(f"*/{sid}.jsonl"))
+
+
+# --- the hook contract --------------------------------------------------------------------------------------------
+
+STOP_WAKE_EXIT = 2  # a Stop hook (asyncRewake) that exits 2 hands its stderr to the session as its next input
+
+
+def hook_session_id(payload) -> str | None:
+    """The session id from a hook's stdin payload, or None when the payload isn't one."""
+    if isinstance(payload, dict) and isinstance(payload.get("session_id"), str) and payload["session_id"]:
+        return payload["session_id"]
+    return None
+
+
+def hook_context_output(payload, text: str, default_event: str = "PostToolUse") -> str:
+    """The stdout JSON that adds `text` to the session's context from a PostToolUse/UserPromptSubmit hook."""
+    event = payload.get("hook_event_name") if isinstance(payload, dict) else None
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": event if isinstance(event, str) else default_event,
+        "additionalContext": text}})
+
+
+# --- version --------------------------------------------------------------------------------------------------------
+
+_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\b")
+
+
+def parse_version(text: str) -> tuple[int, int, int] | None:
+    m = _VERSION_RE.match(text.strip())
+    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+
+
+def claude_version(run: Callable = subprocess.run) -> str | None:
+    """`claude --version`'s X.Y.Z, or None when it can't be read."""
+    try:
+        out = run(["claude", "--version"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    v = parse_version(out or "")
+    return ".".join(map(str, v)) if v else None
+
+
+def version_note(version: str | None) -> tuple[str, str]:
+    """(status, detail) for doctor: ok for the tested minor line, warn for another, skip when unknown."""
+    if version is None:
+        return "skip", "could not read `claude --version`"
+    got, tested = parse_version(version), parse_version(TESTED_WITH)
+    if got is None or tested is None:
+        return "skip", f"unrecognised version {version!r}"
+    if got[:2] == tested[:2]:
+        return "ok", f"{version} (tested with {TESTED_WITH})"
+    return "warn", (f"{version}, but the internals glance and fluffle rely on were checked against {TESTED_WITH}; "
+                    "if sessions, trust or the hooks misbehave, see fluffle.compat")

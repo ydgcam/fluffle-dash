@@ -36,9 +36,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import modes, paths
+from . import compat, modes, paths
 
-FLAG = "hasTrustDialogAccepted"
+FLAG = compat.TRUST_FLAG  # Claude Code internals: fluffle.compat
 RETRIES = 3
 
 ALREADY = "already"            # trusted: the key's entry, or an ancestor's for a non-repo dir
@@ -70,7 +70,7 @@ def default_roots() -> tuple[Path, ...]:
 
 
 def claude_json_path() -> Path:
-    return Path.home() / ".claude.json"
+    return compat.claude_json_path()
 
 
 def lock_path() -> Path:
@@ -121,9 +121,7 @@ def _read(path: Path) -> dict | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
-        return None
-    return data
+    return data if compat.projects_of(data) is not None else None
 
 
 def _flag(data: dict, key: str):

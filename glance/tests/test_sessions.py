@@ -144,3 +144,20 @@ def test_parse_agents_reads_agent_id():
     out = parse_agents(json.dumps(rows))
     assert out[0].agent_id == "ab12cd34"
     assert out[1].agent_id == ""
+
+
+def test_parse_agents_goes_through_fluffle_compat(monkeypatch):
+    from fluffle import compat
+    from glance.sources import sessions
+    calls = []
+    real = compat.parse_agents
+
+    def spy(text):
+        calls.append(text)
+        return real(text)
+
+    monkeypatch.setattr(compat, "parse_agents", spy)
+    text = '[{"sessionId": "s1", "kind": "background", "state": "running", "id": "bg-1", "pid": 7}]'
+    (s,) = sessions.parse_agents(text)
+    assert calls == [text]
+    assert (s.session_id, s.activity, s.agent_id, s.pid) == ("s1", "running", "bg-1", 7)

@@ -1,0 +1,8 @@
+{
+  "numStartups": 7,
+  "projects": {
+    "/home/u/repos/shop": {"allowedTools": [], "hasTrustDialogAccepted": true},
+    "/home/u/repos/api": {"allowedTools": [], "hasTrustDialogAccepted": false},
+    "/home/u/repos/new": {"allowedTools": []}
+  }
+}

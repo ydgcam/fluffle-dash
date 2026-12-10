@@ -3,7 +3,7 @@ import json
 import signal
 import sys
 
-from . import client
+from . import client, compat
 
 # Below the 7200s hook timeout so we exit cleanly before Claude Code kills us; the next Stop re-arms.
 WAIT_SOCKET_TIMEOUT = 7000
@@ -35,7 +35,7 @@ def _stop(payload: dict) -> int:
     if not text:
         return 0
     print(text, file=sys.stderr)
-    return 2
+    return compat.STOP_WAKE_EXIT
 
 
 def _drain(payload: dict) -> int:
@@ -52,10 +52,7 @@ def _drain(payload: dict) -> int:
         signal.alarm(0)
     text = resp.get("text")
     if text:
-        event = payload.get("hook_event_name")
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": event if isinstance(event, str) else "PostToolUse",
-            "additionalContext": text}}))
+        print(compat.hook_context_output(payload, text))
     return 0
 
 
@@ -68,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.load(sys.stdin)
     except ValueError:
         return 0
-    if not isinstance(payload, dict) or not isinstance(payload.get("session_id"), str):
+    if compat.hook_session_id(payload) is None:
         return 0
     return _stop(payload) if event == "stop" else _drain(payload)
 

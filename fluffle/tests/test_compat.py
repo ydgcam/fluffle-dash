@@ -1,0 +1,155 @@
+"""fluffle.compat: the Claude Code internals fluffle and glance rely on, checked against scrubbed real samples.
+
+When a Claude Code release changes one of these shapes, refresh the fixture from a real (scrubbed) sample, adjust
+fluffle.compat, and bump compat.TESTED_WITH.
+"""
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from fluffle import compat
+
+FIX = Path(__file__).parent / "fixtures" / "compat"
+
+
+def fixture(name: str):
+    return (FIX / name).read_text()
+
+
+# --- claude agents --json -----------------------------------------------------------------------------------------
+
+
+def test_agents_sample_parses_both_shapes():
+    rows = compat.parse_agents(fixture("claude-agents.json"))
+    assert [r["sessionId"][:2] for r in rows] == ["11", "22", "33"]
+    shop, home, bg = rows
+    assert shop == {"sessionId": "11111111-1111-4111-8111-111111111111", "pid": 4242, "cwd": "/home/u/repos/shop",
+                    "name": "shop", "kind": "interactive", "status": "busy", "state": "", "activity": "busy",
+                    "startedAt": 1765400000000.0, "id": ""}
+    assert home["activity"] == "idle" and home["name"] == ""
+    assert bg["kind"] == "background" and bg["activity"] == "running" and bg["id"] == "bg-7f3a"
+
+
+def test_agents_rows_are_typed_and_bad_rows_dropped():
+    text = json.dumps([
+        {"sessionId": "a", "pid": True, "cwd": 3, "startedAt": "x", "status": None},
+        {"pid": 1},  # no sessionId
+        {"sessionId": ""},
+        "not a row",
+        {"sessionId": "b", "kind": "background", "status": "idle"},  # background without state falls back
+    ])
+    a, b = compat.parse_agents(text)
+    assert (a["pid"], a["cwd"], a["startedAt"], a["activity"]) == (None, "", None, "")
+    assert b["activity"] == "idle"
+
+
+@pytest.mark.parametrize("text", ["", "not json", "{}", '"x"'])
+def test_agents_bad_output_raises(text):
+    with pytest.raises(compat.AgentsError):
+        compat.parse_agents(text)
+
+
+def test_list_agents_runs_the_documented_argv():
+    calls = []
+
+    def run(argv, **kw):
+        calls.append((argv, kw))
+        return subprocess.CompletedProcess(argv, 0, fixture("claude-agents.json"), "")
+
+    assert len(compat.list_agents(run)) == 3
+    assert calls[0][0] == ["claude", "agents", "--json"] and calls[0][1]["check"] is True
+
+
+def test_daemon_lists_through_compat(monkeypatch):
+    from fluffle import daemon
+    monkeypatch.setattr(compat, "list_agents", lambda: [{"sessionId": "x"}])
+    assert daemon.claude_agents() == [{"sessionId": "x"}]
+
+
+# --- ~/.claude.json -----------------------------------------------------------------------------------------------
+
+
+def test_claude_json_sample_shape():
+    projects = compat.projects_of(json.loads(fixture("claude.json")))
+    assert projects["/home/u/repos/shop"][compat.TRUST_FLAG] is True
+    assert projects["/home/u/repos/api"][compat.TRUST_FLAG] is False
+    assert compat.TRUST_FLAG not in projects["/home/u/repos/new"]
+    for bad in ({}, [], {"projects": []}, None):
+        assert compat.projects_of(bad) is None
+
+
+def test_trust_reads_the_sample_through_compat(tmp_path, monkeypatch):
+    from fluffle import trust
+    cj = tmp_path / ".claude.json"
+    cj.write_text(fixture("claude.json"))
+    assert trust.FLAG == compat.TRUST_FLAG
+    data = trust._read(cj)
+    assert data is not None and trust._flag(data, "/home/u/repos/api") is False
+    cj.write_text('{"projects": []}')
+    assert trust._read(cj) is None
+
+
+# --- session id, transcripts --------------------------------------------------------------------------------------
+
+
+def test_session_id_env():
+    assert compat.session_id_from_env({"CLAUDE_CODE_SESSION_ID": " abc \n"}) == "abc"
+    assert compat.session_id_from_env({}) == ""
+
+
+def test_transcript_lookup(tmp_path):
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
+    sid = "11111111-1111-4111-8111-111111111111"
+    assert not compat.has_transcript(sid, env)
+    d = tmp_path / "projects" / "-home-u-repos-shop"
+    d.mkdir(parents=True)
+    (d / f"{sid}.jsonl").write_text("{}\n")
+    assert compat.has_transcript(sid, env)
+    for bad in ("", "../x", ".hidden", "a/b"):
+        assert not compat.has_transcript(bad, env)
+
+
+# --- hooks --------------------------------------------------------------------------------------------------------
+
+
+def test_hook_payload_samples():
+    stop = json.loads(fixture("hook-stop.json"))
+    post = json.loads(fixture("hook-post-tool-use.json"))
+    assert compat.hook_session_id(stop) == "11111111-1111-4111-8111-111111111111"
+    assert compat.hook_session_id({"session_id": 3}) is None and compat.hook_session_id([]) is None
+    out = json.loads(compat.hook_context_output(post, "two messages"))
+    assert out == {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "two messages"}}
+    assert json.loads(compat.hook_context_output({}, "x"))["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert compat.STOP_WAKE_EXIT == 2
+
+
+def test_hook_module_uses_the_contract():
+    from fluffle import hook
+    src = Path(hook.__file__).read_text()
+    assert "compat.hook_context_output" in src and "compat.STOP_WAKE_EXIT" in src
+
+
+# --- version ------------------------------------------------------------------------------------------------------
+
+
+def test_version_parsing_and_note():
+    assert compat.parse_version("2.1.341 (Claude Code)\n") == (2, 1, 341)
+    assert compat.parse_version("nope") is None
+    assert compat.version_note(compat.TESTED_WITH)[0] == "ok"
+    major, minor, _ = compat.parse_version(compat.TESTED_WITH)
+    assert compat.version_note(f"{major}.{minor}.0")[0] == "ok"  # same minor line
+    status, detail = compat.version_note(f"{major}.{minor + 1}.0")
+    assert status == "warn" and compat.TESTED_WITH in detail
+    assert compat.version_note(None)[0] == "skip"
+
+
+def test_claude_version_reads_the_cli():
+    ok = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "2.1.341 (Claude Code)\n", "")  # noqa: E731
+    assert compat.claude_version(ok) == "2.1.341"
+
+    def boom(argv, **kw):
+        raise FileNotFoundError("claude")
+
+    assert compat.claude_version(boom) is None

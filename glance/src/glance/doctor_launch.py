@@ -1,6 +1,7 @@
 """glance doctor, launch section: will the launch shortcuts work on this machine? Local and read-only.
 
-Checks tmux (and, inside tmux, the two settings glance feels worst without), claude on PATH, the launch modes
+Checks tmux (and, inside tmux, the two settings glance feels worst without), claude on PATH and its version against
+the one fluffle.compat's touchpoints were checked with, the launch modes
 (fluffle.modes), the [launch] prompts, whether the skills those prompts name are installed (a personal skill or the
 tk plugin), and the superpowers plugin the ticket skills use. Every external call goes through an injected Probe,
 so tests never run tmux or claude. Problems here are warnings: glance itself still runs.
@@ -14,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fluffle import compat
 from fluffle import modes as fluffle_modes
 
 from .config import LAUNCH_DEFAULTS, Config
@@ -93,6 +95,10 @@ def launch_checks(cfg: Config, rep, probe: Probe | None = None) -> None:
         rep.line("warn", "claude", "not on PATH: launched panes would fail")
     else:
         rep.line("ok", "claude", "on PATH")
+        r = probe.run(["claude", "--version"])
+        parsed = compat.parse_version(r.stdout) if r is not None and r.returncode == 0 else None
+        status, detail = compat.version_note(".".join(map(str, parsed)) if parsed else None)
+        rep.line(status, "claude version", detail)
 
     # launch modes
     ms = probe.load_modes()

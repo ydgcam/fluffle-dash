@@ -4,11 +4,10 @@ bigbun_* tools for the Big Bun (the operator's assistant session).
 Text in bigbun_* output that came from a fluffle session (names, bodies, error
 echoes) goes through framing.inline or framing.quote, so it cannot pose as a
 header or carry hidden characters."""
-import os
 
 from mcp.server.fastmcp import FastMCP
 
-from . import client, framing, naming, paths
+from . import client, compat, framing, naming, paths
 
 mcp = FastMCP("fluffle")
 
@@ -26,7 +25,7 @@ def _identify() -> tuple[str | None, str | None]:
     """Return (sid, refusal). Order: fluffle off, then identity."""
     if not paths.enabled():
         return None, OFF
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    sid = compat.session_id_from_env()
     if not sid:
         return None, NO_IDENTITY
     return sid, None

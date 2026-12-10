@@ -484,6 +484,9 @@ def test_first_open_scrubs_an_existing_db_once(tmp_path):
     s = Store(db)
     s.close()
     con = sqlite3.connect(db)  # an older fluffled: no secure_delete, stale copies in free space
+    # Explicitly off: some SQLite builds (CI's Python 3.14) default secure_delete to on, which would
+    # wipe the stale copies before the scrub under test ever runs.
+    con.execute("PRAGMA secure_delete=OFF")
     con.execute("PRAGMA user_version=0")
     con.execute("INSERT INTO crews(name) VALUES ('a')")
     for i in range(50):

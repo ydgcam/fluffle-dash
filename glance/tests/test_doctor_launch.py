@@ -33,8 +33,10 @@ class FakeRun:
 
 
 def probe(tmp_path, *, tools=("tmux", "claude"), tmux_env=True, escape="10", mouse="on", plugins=(SUPERPOWERS, TK),
-          modes=None, plugin_rc=0):
+          modes=None, plugin_rc=0, version=None):
+    from fluffle import compat
     answers = {
+        ("claude", "--version"): (0, f"{version or compat.TESTED_WITH} (Claude Code)\n"),
         ("tmux", "show", "-sv", "escape-time"): (0, escape + "\n"),
         ("tmux", "show", "-gv", "mouse"): (0, mouse + "\n"),
         ("claude", "plugin", "list", "--json"): (plugin_rc, json.dumps(list(plugins)) if plugins is not None else ""),
@@ -57,10 +59,11 @@ def test_all_good_with_the_tk_plugin(tmp_path):
     got = lines(cfg(), p)
     assert got[0] == "ok   tmux: escape-time and mouse are fine"
     assert got[1] == "ok   claude: on PATH"
-    assert got[2].startswith("ok   launch modes: no ") and "launches start claude in" in got[2]
-    assert got[3] == "ok   launch prompts: start, resume, assist, review"
-    assert got[4] == "ok   launch skills: from the tk plugin"
-    assert got[5] == "ok   superpowers: enabled (the ticket skills use it)"
+    assert got[2].startswith("ok   claude version: ") and "tested with" in got[2]
+    assert got[3].startswith("ok   launch modes: no ") and "launches start claude in" in got[3]
+    assert got[4] == "ok   launch prompts: start, resume, assist, review"
+    assert got[5] == "ok   launch skills: from the tk plugin"
+    assert got[6] == "ok   superpowers: enabled (the ticket skills use it)"
     assert all(c[0] in ("tmux", "claude") for c in run.calls)
 
 
@@ -136,3 +139,17 @@ async def test_doctor_runs_launch_checks_only_when_given_a_probe(tmp_path):
     p, _ = probe(tmp_path, tools=())
     code_warn = await doctor(cfg(), None, io.StringIO(), launch=p)
     assert code_warn == code  # launch warnings never change the exit code
+
+
+def test_an_untested_claude_version_warns(tmp_path):
+    from fluffle import compat
+    major, minor, _ = compat.parse_version(compat.TESTED_WITH)
+    p, _ = probe(tmp_path, version=f"{major}.{minor + 1}.0")
+    line = next(x for x in lines(cfg(), p) if "claude version" in x)
+    assert line.startswith("warn claude version: ") and compat.TESTED_WITH in line
+
+
+def test_no_version_line_without_claude(tmp_path):
+    p, run = probe(tmp_path, tools=("tmux",))
+    assert not any("claude version" in x for x in lines(cfg(), p))
+    assert ["claude", "--version"] not in run.calls

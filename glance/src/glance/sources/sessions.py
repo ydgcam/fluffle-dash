@@ -1,11 +1,10 @@
 """Live Claude Code sessions, labelled with their fluffle membership."""
 
 import asyncio
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from fluffle import client
+from fluffle import client, compat
 from glance.run import Runner, run
 from glance.snapshot import SourceError
 
@@ -43,39 +42,14 @@ class SessionsView:
     fluffle_note: str | None
 
 
-def _num(v) -> float | None:
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        return None
-    return float(v)
-
-
 def parse_agents(text: str) -> list[Session]:
-    """Parse `claude agents --json` output (interactive and background shapes)."""
+    """Parse `claude agents --json` output (interactive and background shapes) through fluffle.compat."""
     try:
-        rows = json.loads(text)
-    except ValueError as e:
-        raise SourceError("claude agents: unreadable output") from e
-    if not isinstance(rows, list):
-        raise SourceError("claude agents: unexpected output")
-    out = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        pid = row.get("pid")
-        kind = str(row.get("kind") or "")
-        # Spec: status for interactive sessions, state for background ones.
-        first, second = ("state", "status") if kind == "background" else ("status", "state")
-        out.append(Session(
-            session_id=str(row.get("sessionId") or ""),
-            name=str(row.get("name") or ""),
-            kind=kind,
-            activity=str(row.get(first) or row.get(second) or ""),
-            cwd=str(row.get("cwd") or ""),
-            started_at=_num(row.get("startedAt")),
-            pid=pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
-            agent_id=str(row.get("id") or ""),
-        ))
-    return out
+        rows = compat.parse_agents(text)
+    except compat.AgentsError as e:
+        raise SourceError(str(e)) from e
+    return [Session(session_id=r["sessionId"], name=r["name"], kind=r["kind"], activity=r["activity"], cwd=r["cwd"],
+                    started_at=r["startedAt"], pid=r["pid"], agent_id=r["id"]) for r in rows]
 
 
 def parse_roster(resp: dict) -> Roster:
@@ -121,7 +95,7 @@ async def fetch_sessions(runner: Runner = run, roster_call: Callable[[], dict] |
         def roster_call() -> dict:
             return client.call({"op": "roster"}, timeout=3)
     try:
-        done = await runner(["claude", "agents", "--json"], 5)
+        done = await runner(compat.AGENTS_ARGV, 5)
     except SourceError as e:
         if e.stop:
             raise SourceError("claude CLI not found", stop=True) from e

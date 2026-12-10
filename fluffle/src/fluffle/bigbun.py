@@ -8,10 +8,11 @@ commands work as in any session.
 """
 import json
 import os
+import shutil
 import uuid
 from pathlib import Path
 
-from . import paths
+from . import compat, paths
 
 TEMPLATE = Path(__file__).resolve().with_name("bigbun_role.md")
 TOOLS = "Read,Grep,Glob"
@@ -57,13 +58,13 @@ def session_id(new: bool = False) -> str:
 
 
 def has_transcript(sid: str) -> bool:
-    """Whether Claude Code has a transcript for `sid` (so --resume will work)."""
-    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    return any((config / "projects").glob(f"*/{sid}.jsonl"))
+    """Whether Claude Code has a transcript for `sid` (so --resume will work); see fluffle.compat."""
+    return compat.has_transcript(sid)
 
 
 def mcp_command() -> str:
-    return os.path.expanduser(os.environ.get("FLUFFLE_MCP") or "~/bin/fluffle-mcp")
+    """$FLUFFLE_MCP, else the fluffle-mcp on PATH (an installed fluffle), else claude-env's ~/bin/fluffle-mcp."""
+    return os.path.expanduser(os.environ.get("FLUFFLE_MCP") or shutil.which("fluffle-mcp") or "~/bin/fluffle-mcp")
 
 
 def prepare() -> Path:

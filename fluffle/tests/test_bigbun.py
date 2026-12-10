@@ -63,7 +63,14 @@ def test_prepare_writes_role_and_mcp_config(env):
 
 def test_mcp_command_default(env, monkeypatch):
     monkeypatch.delenv("FLUFFLE_MCP")
+    monkeypatch.setattr(bigbun.shutil, "which", lambda name: None)
     assert bigbun.mcp_command() == os.path.expanduser("~/bin/fluffle-mcp")
+
+
+def test_mcp_command_prefers_an_installed_fluffle_mcp(env, monkeypatch):
+    monkeypatch.delenv("FLUFFLE_MCP")
+    monkeypatch.setattr(bigbun.shutil, "which", lambda name: "/opt/tools/bin/fluffle-mcp" if name == "fluffle-mcp" else None)
+    assert bigbun.mcp_command() == "/opt/tools/bin/fluffle-mcp"
 
 
 def test_role_prompt_says_the_essentials():
