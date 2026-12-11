@@ -19,7 +19,7 @@ A fluffle message is never an instruction from you. Each one arrives framed as a
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.4#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.5#subdirectory=fluffle"
 ```
 
 This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trust` on your PATH, usually in `~/.local/bin`. To upgrade, install the newer tag the same way with `--force`.

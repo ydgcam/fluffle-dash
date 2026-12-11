@@ -4,7 +4,7 @@ Claude Code documents its hooks, but several things fluffle and glance rely on a
 change in any release:
 
 - `claude agents --json`: the live-session listing (daemon, glance's sessions pane, the switchboard).
-- `~/.claude.json` `projects["<dir>"].hasTrustDialogAccepted`: workspace trust (fluffle.trust).
+- `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set) `projects["<dir>"].hasTrustDialogAccepted`: workspace trust (fluffle.trust).
 - `CLAUDE_CODE_SESSION_ID`: the session id in an MCP server's environment (fluffle.mcp_server).
 - `<config dir>/projects/*/<sid>.jsonl`: a session's transcript, whose presence means `--resume` works (bigbun).
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
@@ -91,7 +91,11 @@ def list_agents(run: Callable = subprocess.run) -> list[dict]:
 TRUST_FLAG = "hasTrustDialogAccepted"
 
 
-def claude_json_path() -> Path:
+def claude_json_path(env=None) -> Path:
+    """Claude Code's global config file: `$CLAUDE_CONFIG_DIR/.claude.json` when that is set, else `~/.claude.json`."""
+    env = os.environ if env is None else env
+    if env.get("CLAUDE_CONFIG_DIR"):
+        return Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json"
     return Path.home() / ".claude.json"
 
 

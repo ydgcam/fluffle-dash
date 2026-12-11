@@ -1,10 +1,10 @@
 """glance doctor, launch section: will the launch shortcuts work on this machine? Local and read-only.
 
 Checks tmux (and, inside tmux, the two settings glance feels worst without), claude on PATH and its version against
-the one fluffle.compat's touchpoints were checked with, the launch modes
-(fluffle.modes), the [launch] prompts, whether the skills those prompts name are installed (a personal skill or the
-tk plugin), and the superpowers plugin the ticket skills use. Every external call goes through an injected Probe,
-so tests never run tmux or claude. Problems here are warnings: glance itself still runs.
+the one fluffle.compat's touchpoints were checked with, the launch modes (fluffle.modes) and whether each mode's
+command is defined in the login shell, the [launch] prompts, whether the skills those prompts name are installed (a
+personal skill or the tk plugin), and the superpowers plugin the ticket skills use. Every external call goes through
+an injected Probe, so tests never run tmux or claude. Problems here are warnings: glance itself still runs.
 """
 
 import json
@@ -69,6 +69,23 @@ def _skill_of(template: str) -> str | None:
     return head[1:].split(":", 1)[-1]
 
 
+def _check_commands(modes, rep, probe: Probe) -> None:
+    """Look up each mode's command the way a launch does (`$SHELL -lic`), so shell functions and aliases count."""
+    shell = probe.env.get("SHELL") or "/bin/sh"
+    checked: set[str] = set()
+    for m in modes:
+        c = m.command
+        if not c or c in checked or not fluffle_modes.COMMAND_RE.fullmatch(c):
+            continue
+        checked.add(c)
+        r = probe.run([shell, "-lic", f"command -v {c}"])
+        if r is None:
+            rep.line("skip", "launch modes", f"{m.name}: could not check the {c} command ({shell} -lic did not answer)")
+        elif r.returncode != 0:
+            rep.line("warn", "launch modes", f"{m.name}: the {c} command is not defined in your login shell "
+                                             f"({shell} -lic), so launches in this mode fail")
+
+
 def launch_checks(cfg: Config, rep, probe: Probe | None = None) -> None:
     """Write the launch section's lines to `rep` (doctor's _Report)."""
     probe = probe or Probe()
@@ -114,6 +131,7 @@ def launch_checks(cfg: Config, rep, probe: Probe | None = None) -> None:
             shown.append(f"{m.name} ({tilde(str(m.root))}, {how})")
             if not m.root.is_dir():
                 rep.line("warn", "launch modes", f"{m.name}: root {tilde(str(m.root))} not found")
+        _check_commands(ms.modes, rep, probe)
         rep.line("ok", "launch modes", ", ".join(shown))
 
     # [launch] prompts and the skills they start

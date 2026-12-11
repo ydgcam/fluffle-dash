@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 (2026-12-11)
+
+- small fixes after testing spinning up from readme
+
 ## 0.1.4 (2026-12-11)
 
 - cleanup

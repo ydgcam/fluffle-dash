@@ -1,6 +1,6 @@
 [project]
 name = "glance"
-version = "0.1.2"
+version = "0.1.3"
 description = "An always-on terminal dashboard for a developer's day: sprint, reviews, PRs, worktrees, containers and Claude sessions."
 readme = "README.md"
 license = "0BSD"

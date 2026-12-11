@@ -153,3 +153,11 @@ def test_claude_version_reads_the_cli():
         raise FileNotFoundError("claude")
 
     assert compat.claude_version(boom) is None
+
+
+def test_claude_json_path_follows_config_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    assert compat.claude_json_path() == tmp_path / ".claude.json"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    assert compat.claude_json_path() == tmp_path / "cfg" / ".claude.json"

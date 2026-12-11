@@ -95,6 +95,29 @@ def test_configured_modes_and_their_problems(tmp_path):
     assert "work (" in shown and "runs work)" in shown and "play (" in shown and "runs claude)" in shown
 
 
+def test_mode_commands_are_looked_up_in_the_login_shell(tmp_path):
+    ms = ModeSet((Mode("work", tmp_path, command="work"), Mode("alt", tmp_path, command="work"),
+                  Mode("play", tmp_path, command="play"), Mode("plain", tmp_path)), ())
+    p, run = probe(tmp_path, modes=ms)
+    p.env["SHELL"] = "/bin/zsh"
+    run.answers[("/bin/zsh", "-lic", "command -v work")] = (0, "work\n")
+    run.answers[("/bin/zsh", "-lic", "command -v play")] = (1, "")
+    got = lines(cfg(), p)
+    assert [c for c in run.calls if c[0] == "/bin/zsh"] == [["/bin/zsh", "-lic", "command -v work"],
+                                                             ["/bin/zsh", "-lic", "command -v play"]]
+    assert ("warn launch modes: play: the play command is not defined in your login shell (/bin/zsh -lic), "
+            "so launches in this mode fail") in got
+    assert not any("work command" in line for line in got)
+
+
+def test_mode_command_check_falls_back_to_sh_and_skips_when_the_shell_fails(tmp_path):
+    ms = ModeSet((Mode("work", tmp_path, command="work"),), ())
+    p, run = probe(tmp_path, modes=ms)
+    got = lines(cfg(), p)
+    assert ["/bin/sh", "-lic", "command -v work"] in run.calls
+    assert "skip launch modes: work: could not check the work command (/bin/sh -lic did not answer)" in got
+
+
 def test_personal_skills_count_and_missing_ones_warn(tmp_path):
     for s in ("start-ticket", "resume-ticket", "pr-assist", "review-pr"):
         (tmp_path / ".claude/skills" / s).mkdir(parents=True)

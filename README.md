@@ -16,10 +16,10 @@ You need [uv](https://docs.astral.sh/uv/), [Claude Code](https://code.claude.com
 
 ```sh
 # fluffle (also installed by glance)
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.4#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.5#subdirectory=fluffle"
 
 # glance
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.2#subdirectory=glance"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.3#subdirectory=glance"
 
 # tk, and the superpowers plugin it depends on (from the official marketplace)
 claude plugin marketplace add anthropics/claude-plugins-official
@@ -35,6 +35,17 @@ Then:
 2. glance's config and tokens ([glance's *Set up*](glance/README.md#set-up)).
 3. A tk profile and access to your tracker and PR host ([tk's *Set up*](plugin/README.md#set-up)).
 4. `glance doctor`, which checks all of the above. Then restart your Claude Code sessions so they load the hooks, the MCP server and the plugin.
+
+### Upgrading
+
+Rerun the `uv tool install` line with the new tag; uv replaces the installed version. glance's environment gets the fluffle from the same commit as its tag, so keep the standalone fluffle tool at the release that commit carries (the quick start's pair of tags always match). For tk:
+
+```sh
+claude plugin marketplace update fluffle-dash
+claude plugin update tk@fluffle-dash
+```
+
+Then run `/reload-plugins` in open sessions, or restart them.
 
 ## Shared configuration
 
