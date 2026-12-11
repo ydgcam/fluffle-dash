@@ -157,12 +157,12 @@ s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1); time.sleep(5)
     teardown_env
 }
 
-@test "fluffle exits 1 when the python venv is missing" {
+@test "fluffle exits 1 when its python is missing" {
     setup_fluffle
     export FLUFFLE_PYTHON="$TEST_ROOT/nope/python"
     run "$FLUFFLE"
     [ "$status" -eq 1 ]
-    [ "$output" = "fluffle: python venv not found at $TEST_ROOT/nope/python; run setup" ]
+    [ "$output" = "fluffle: no python at $TEST_ROOT/nope/python; install fluffle (see the README) or set FLUFFLE_PYTHON" ]
     teardown_env
 }
 
@@ -276,14 +276,12 @@ installed_layout() {
     grep -qx 'toolpython PYTHONPATH=unset -m fluffle.cli status' "$STUB_LOG"
 }
 
-@test "hook: without FLUFFLE_PYTHON or an installed python, claude-env's venv is used" {
+@test "hook: without FLUFFLE_PYTHON or an installed python, it exits quietly" {
     unset FLUFFLE_PYTHON FLUFFLE_PYTHONPATH
-    mkdir -p "$HOME/bin/scripts/env/bin"
-    printf '#!/usr/bin/env bash\necho "envpython PYTHONPATH=${PYTHONPATH:-unset} $*" >> "$STUB_LOG"\ncat > /dev/null\n' > "$HOME/bin/scripts/env/bin/python"
-    chmod +x "$HOME/bin/scripts/env/bin/python"
     run bash -c "echo '{\"session_id\":\"s-member\"}' | '$HOOK' stop"
     [ "$status" -eq 0 ]
-    grep -qx "envpython PYTHONPATH=$HOME/bin/scripts -m fluffle.hook stop" "$STUB_LOG"
+    [ -z "$output" ]
+    [ ! -s "$STUB_LOG" ]
 }
 
 # The hook and the launcher run while their files may be rewritten (an editor saving, a sync).
@@ -355,9 +353,9 @@ echo s-member'
     grep -qx 'toolpython PYTHONPATH=unset -m fluffle.hook stop' "$STUB_LOG"
 }
 
-# The on switch: FLUFFLE_ENABLED_FILE when set; otherwise ~/.config/fluffle/enabled, or the older
-# ~/.config/claude-env/fluffle.enabled (mirrors fluffle.paths.enabled).
-@test "hook: the new enabled file turns fluffle on" {
+# The on switch: FLUFFLE_ENABLED_FILE when set; otherwise ~/.config/fluffle/enabled
+# (mirrors fluffle.paths.enabled).
+@test "hook: the enabled file turns fluffle on" {
     unset FLUFFLE_ENABLED_FILE
     mkdir -p "$HOME/.config/fluffle" && : > "$HOME/.config/fluffle/enabled"
     run bash -c "echo '{\"session_id\":\"s-member\"}' | '$HOOK' stop"
@@ -365,15 +363,7 @@ echo s-member'
     grep -q 'venvpython -m fluffle.hook stop' "$STUB_LOG"
 }
 
-@test "hook: the older claude-env enabled file still turns fluffle on" {
-    unset FLUFFLE_ENABLED_FILE
-    mkdir -p "$HOME/.config/claude-env" && : > "$HOME/.config/claude-env/fluffle.enabled"
-    run bash -c "echo '{\"session_id\":\"s-member\"}' | '$HOOK' stop"
-    [ "$status" -eq 0 ]
-    grep -q 'venvpython -m fluffle.hook stop' "$STUB_LOG"
-}
-
-@test "hook: neither enabled file means off" {
+@test "hook: no enabled file means off" {
     unset FLUFFLE_ENABLED_FILE
     run bash -c "echo '{\"session_id\":\"s-member\"}' | '$HOOK' stop"
     [ "$status" -eq 0 ]
@@ -388,16 +378,12 @@ echo s-member'
     [ ! -s "$STUB_LOG" ]
 }
 
-@test "fluffle: either default enabled file lets it start; neither refuses" {
+@test "fluffle: the default enabled file lets it start; without it, it refuses" {
     setup_fluffle
     unset FLUFFLE_ENABLED_FILE
     run "$FLUFFLE" < /dev/null
     [ "$status" -eq 1 ]
     [[ "$output" == *"touch ~/.config/fluffle/enabled"* ]] || false
-    mkdir -p "$HOME/.config/claude-env" && : > "$HOME/.config/claude-env/fluffle.enabled"
-    run "$FLUFFLE" < /dev/null
-    [[ "$output" != *"fluffle is off"* ]] || false
-    rm "$HOME/.config/claude-env/fluffle.enabled"
     mkdir -p "$HOME/.config/fluffle" && : > "$HOME/.config/fluffle/enabled"
     run "$FLUFFLE" < /dev/null
     [[ "$output" != *"fluffle is off"* ]] || false

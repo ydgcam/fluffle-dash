@@ -20,7 +20,7 @@ glance supports **Jira Cloud** and **Bitbucket Cloud**. Every panel is optional:
 - macOS or Linux (including WSL), Python 3.12+, [uv](https://docs.astral.sh/uv/)
 - tmux, for the launch shortcuts and the sessions panel
 - [fluffle](../fluffle/README.md), which installs with glance as a dependency
-- a secret store for your API tokens: the macOS Keychain, the Windows Credential Manager (from WSL), or `secret-tool` (libsecret) on Linux
+- a secret store for your API tokens: the macOS Keychain, the Windows Credential Manager (from WSL), or `secret-tool` (libsecret) on Linux. Without any of those, tokens are kept in private files under `~/.config/glance/secrets`
 - optional:
   - the [tk plugin](../plugin/README.md), for the default launch skills
   - Docker or Podman, for the containers panel
@@ -28,7 +28,7 @@ glance supports **Jira Cloud** and **Bitbucket Cloud**. Every panel is optional:
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.1#subdirectory=glance"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.2#subdirectory=glance"
 ```
 
 This also installs fluffle. Upgrade by installing a newer tag with `--force`.
@@ -39,20 +39,21 @@ This also installs fluffle. Upgrade by installing a newer tag with `--force`.
 
    ```sh
    mkdir -p ~/.config/glance
-   cp "$(python3 -c 'import glance, pathlib; print(pathlib.Path(glance.__file__).with_name("glance.example.toml"))')" ~/.config/glance/glance.toml
+   GLANCE_PY="$(uv tool dir)/glance/bin/python"
+   cp "$("$GLANCE_PY" -c 'import glance, pathlib; print(pathlib.Path(glance.__file__).with_name("glance.example.toml"))')" ~/.config/glance/glance.toml
    ```
 
-   If that `python3` can't import glance, use the one in uv's tool environment for glance (`uv tool dir` shows where those live), or copy the file from the repo.
+   `GLANCE_PY` is the Python of glance's uv tool environment. If you installed glance another way (pip, a venv), set it to that environment's `python` instead.
 
 2. **Tokens.** Store your Atlassian API token for Jira and your Bitbucket API token under the names the config uses. The defaults are services `jira-api-token` and `bitbucket-api-token`, with your user name as the account. glance reads them through its bundled `kc-fns.sh`:
 
    ```sh
-   source "$(python3 -c 'import glance, pathlib; print(pathlib.Path(glance.__file__).with_name("kc-fns.sh"))')"
-   # copy the Jira token to the clipboard, then:
-   kc-save jira-api-token
-   # copy the Bitbucket token to the clipboard, then:
-   kc-save bitbucket-api-token
+   source "$("$GLANCE_PY" -c 'import glance, pathlib; print(pathlib.Path(glance.__file__).with_name("kc-fns.sh"))')"
+   kc-save jira-api-token        # paste the Jira token at the hidden prompt
+   kc-save bitbucket-api-token   # paste the Bitbucket token
    ```
+
+   If your shell has a `clip` command (`clip -o` prints the clipboard), kc-save reads the token from the clipboard instead of asking.
 
 3. **Check:**
 
@@ -107,7 +108,7 @@ review = "/review-pr {url}"
 
 ## Configuration reference
 
-`~/.config/glance/glance.toml`. `GLANCE_CONFIG` or `--config` names another file. The older `~/.config/claude-env/glance.toml` is read when it is the only one. Every key is documented in `glance.example.toml`:
+`~/.config/glance/glance.toml`. `GLANCE_CONFIG` or `--config` names another file. Every key is documented in `glance.example.toml`:
 
 | Table | What |
 |---|---|

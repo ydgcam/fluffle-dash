@@ -1,3 +1,4 @@
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlparse
@@ -6,10 +7,11 @@ import pytest
 
 import glance
 
-# Located through the package and this file, so the same test runs in claude-env and in the release layout.
+# Located through the package and this file, so the same test runs from a checkout and from an install.
 PKG = Path(glance.__file__).resolve().parent
 TESTS = Path(__file__).resolve().parent
-TERMS = Path("~/.config/claude-env/terms.txt").expanduser()
+# A local, untracked list of terms that must never appear (one per line), named by PRIVACY_TERMS_FILE.
+TERMS = Path(os.environ.get("PRIVACY_TERMS_FILE") or "/nonexistent")
 
 OK_HOSTS = {"example.atlassian.net", "api.atlassian.com", "bitbucket.org", "api.bitbucket.org"}
 OK_SLUGS = {"example-workspace", "repo-a", "repo-b", "repo-c"}
@@ -143,7 +145,7 @@ def test_scanners_catch_synthetic_values_and_never_print_them(tmp_path):
             assert value not in message
 
 
-@pytest.mark.skipif(not TERMS.exists(), reason="no local terms.txt")
+@pytest.mark.skipif(not TERMS.is_file(), reason="PRIVACY_TERMS_FILE not set")
 def test_no_local_work_terms():
     terms = [
         (n, line.strip().lower())
@@ -154,5 +156,5 @@ def test_no_local_work_terms():
     for p, text in text_files(PKG, TESTS):
         low = text.lower()
         hits += [n for n, t in terms if t in low]
-    # Never print the term itself: only its line number in terms.txt.
-    assert not hits, f"terms.txt lines found in glance files: {sorted(set(hits))}"
+    # Never print the term itself: only its line number in the terms file.
+    assert not hits, f"terms file lines found in glance files: {sorted(set(hits))}"

@@ -4,7 +4,7 @@ Jira through the `jira` MCP server (`mcp__jira__*` tools). The site, the assigne
 
 ## Prerequisites
 
-- If no `mcp__jira__*` tools are listed, the server is down. Invoke the `mcpup` skill with server name `jira`, then retry. Don't fall back to WebFetch or scraping: ticket data has to come from Jira to be trustworthy.
+- If no `mcp__jira__*` tools are listed, the Jira MCP server isn't connected. If a skill for starting MCP servers is available, use it for `jira`; otherwise ask the user to add or reconnect the server (`/mcp`). Then retry. Don't fall back to WebFetch or scraping: ticket data has to come from Jira to be trustworthy.
 - `me` in the profile is the Jira account identifier used for assignment (usually an email).
 - **Uppercase the key for every Jira call** (`abc-12` → `ABC-12`); the tools reject lowercase keys. The user's typed casing is kept only for the branch name.
 

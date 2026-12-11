@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Secret-store helpers, sourced by ~/bin/usrfns.sh (zsh or bash).
+# Secret-store helpers. Source this file from zsh or bash.
 #
 # macOS: the login Keychain, via `security`.
 # WSL:   Windows Credential Manager, via Windows PowerShell (powershell.exe)
@@ -8,7 +8,7 @@
 # Linux: the freedesktop Secret Service (GNOME Keyring, KWallet), via
 #        `secret-tool` from libsecret. It needs a running keyring daemon.
 # Other: (headless servers) plain files under $KC_FILE_DIR, default
-#        ~/.config/claude-env/secrets, as <service>.<account>. The dir is mode
+#        ~/.config/glance/secrets, as <service>.<account>. The dir is mode
 #        700 and each file mode 600; lookups refuse looser permissions. Chosen
 #        when nothing above matches, or with KC_BACKEND=file.
 #
@@ -16,8 +16,9 @@
 # prompt on the terminal as a fallback when the clipboard is empty or `clip`
 # is unavailable): the macOS
 # `security` prompt truncates long passwords (~128-256 chars), while the
-# clipboard is bounded only by ARG_MAX. Clipboard access uses `clip`, which
-# usrfns.sh defines before sourcing this file.
+# clipboard is bounded only by ARG_MAX. Clipboard access uses a `clip` command
+# or function when the shell has one (`clip` copies stdin, `clip -o` prints the
+# clipboard); without it, kc-save asks on the terminal and kc-get fails.
 #
 # Usage:
 #   kc-save <service> [account]     # copy password to clipboard first
@@ -43,7 +44,7 @@ _kc_backend() {
 }
 
 _kc_file_dir() {
-  printf '%s' "${KC_FILE_DIR:-$HOME/.config/claude-env/secrets}"
+  printf '%s' "${KC_FILE_DIR:-$HOME/.config/glance/secrets}"
 }
 
 # Octal permission bits: GNU stat first, then BSD/macOS stat.

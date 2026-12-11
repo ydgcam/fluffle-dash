@@ -75,7 +75,7 @@ TOOLS = "repo-b"
 
 # The first prompt of each launch shortcut (t start, c resume, a assist on a ticket or your PR, v review). Each is
 # a template with its placeholder exactly once: {key} for a ticket key, {url} for a pull request URL. The defaults
-# are the ticket-kit skills; point them at your own skills or commands, or set one to "" to turn that shortcut off.
+# are the tk plugin's skills; point them at your own skills or commands, or set one to "" to turn that shortcut off.
 # Where the session starts (and how) comes from the launch modes in ~/.config/fluffle/modes.toml.
 [launch]
 start = "/start-ticket {key}"

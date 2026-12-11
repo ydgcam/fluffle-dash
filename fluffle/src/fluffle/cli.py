@@ -309,7 +309,7 @@ def status_line() -> str:
     """'fluffle: N waiting\n' while fluffle is on, fluffled's socket exists and N > 0; otherwise ''.
 
     Reads two small files and never contacts fluffled, so a statusline can run it every second, as any user,
-    without a terminal. claude-env's statusline.sh does the same in bash.
+    without a terminal.
     """
     if not paths.enabled():
         return ""

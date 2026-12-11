@@ -6,7 +6,7 @@ Bitbucket Cloud through the `bitbucket` MCP server (`mcp__bitbucket__bb_get` and
 
 ## Prerequisites
 
-If no `mcp__bitbucket__*` tools are listed, invoke the `mcpup` skill with server name `bitbucket`, then retry.
+If no `mcp__bitbucket__*` tools are listed, the Bitbucket MCP server isn't connected. If a skill for starting MCP servers is available, use it for `bitbucket`; otherwise ask the user to add or reconnect the server (`/mcp`). Then retry.
 
 ## find_pr
 

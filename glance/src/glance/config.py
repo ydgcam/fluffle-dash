@@ -1,4 +1,4 @@
-"""glance configuration: ~/.config/glance/glance.toml (or the older ~/.config/claude-env/glance.toml), machine-local."""
+"""glance configuration: ~/.config/glance/glance.toml, machine-local."""
 
 import math
 import os
@@ -115,7 +115,7 @@ class SprintFlagsConfig:
     hold_statuses: tuple[str, ...] = ("Blocked",)
 
 
-# kind -> (default first prompt, the placeholder its argument fills). The defaults are the ticket-kit skills.
+# kind -> (default first prompt, the placeholder its argument fills). The defaults are the tk plugin's skills.
 LAUNCH_DEFAULTS = {
     "start": ("/start-ticket {key}", "{key}"),
     "resume": ("/resume-ticket {key}", "{key}"),
@@ -153,17 +153,15 @@ class Config:
         return self.containers.podman
 
 
-NEW_PATH = "~/.config/glance/glance.toml"
-OLD_PATH = "~/.config/claude-env/glance.toml"
+DEFAULT_PATH = "~/.config/glance/glance.toml"
 
 
 def default_path() -> Path:
-    """$GLANCE_CONFIG, else ~/.config/glance/glance.toml, else the older claude-env path when only it exists."""
+    """$GLANCE_CONFIG, else ~/.config/glance/glance.toml."""
     env = os.environ.get("GLANCE_CONFIG")
     if env:
         return Path(env).expanduser()
-    new, old = Path(NEW_PATH).expanduser(), Path(OLD_PATH).expanduser()
-    return old if not new.exists() and old.exists() else new
+    return Path(DEFAULT_PATH).expanduser()
 
 
 _JIRA_KEYS = {"enabled", "api_base", "browse_base", "email", "token_service", "token_account",

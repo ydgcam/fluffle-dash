@@ -417,5 +417,5 @@ and the skill ends.
   new code through its bind mount; if the PR changed dependencies or
   the Dockerfile, see the `wt-serve` skill's "Image is main's" gotcha.
 - If the PR host is unreachable, follow the adapter's prerequisites
-  (`mcpup` for an MCP-backed host, `gh auth status` for GitHub) and
-  retry once.
+  (reconnecting an MCP-backed host with `/mcp`, `gh auth status` for
+  GitHub) and retry once.

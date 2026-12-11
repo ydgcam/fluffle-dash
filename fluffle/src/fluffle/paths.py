@@ -3,16 +3,16 @@ import os
 from pathlib import Path
 
 
-ENABLED_FILES = (".config/fluffle/enabled", ".config/claude-env/fluffle.enabled")  # new, then the older location
+ENABLED_FILE = ".config/fluffle/enabled"
 
 
 def enabled() -> bool:
-    """fluffle is on when its flag file exists: $FLUFFLE_ENABLED_FILE, else ~/.config/fluffle/enabled or the older
-    ~/.config/claude-env/fluffle.enabled. bin/fluffle, bin/fluffle-hook and claude-env's statusline mirror this."""
+    """fluffle is on when its flag file exists: $FLUFFLE_ENABLED_FILE, else ~/.config/fluffle/enabled.
+    bin/fluffle and bin/fluffle-hook mirror this."""
     flag = os.environ.get("FLUFFLE_ENABLED_FILE")
     if flag:
         return Path(flag).exists()
-    return any((Path.home() / rel).exists() for rel in ENABLED_FILES)
+    return (Path.home() / ENABLED_FILE).exists()
 
 
 def _private_dir(d: Path) -> Path:
@@ -32,8 +32,8 @@ def runtime_dir() -> Path:
     """Socket, lock, members and waiting files, mode 0700.
 
     One fixed location, independent of XDG_RUNTIME_DIR, so the daemon, hooks,
-    launcher and statusline always agree. bin/fluffle, bin/fluffle-hook and
-    claude/statusline.sh mirror this logic.
+    launcher and a statusline always agree. bin/fluffle and bin/fluffle-hook
+    mirror this logic.
     """
     return _private_dir(runtime_path())
 

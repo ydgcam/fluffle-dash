@@ -1,7 +1,7 @@
 name: release
 
-# ccsync pushes one annotated tag per released package (fluffle-vX.Y.Z, glance-vX.Y.Z, tk-vX.Y.Z),
-# with the package's changelog section as the tag message. Each tag runs the full CI, then becomes a
+# A release is one annotated tag per package (fluffle-vX.Y.Z, glance-vX.Y.Z, tk-vX.Y.Z), pushed on its
+# own, with the package's changelog section as the tag message. Each tag runs the full CI, then becomes a
 # GitHub Release; nothing is released if CI fails.
 on:
   push:

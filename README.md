@@ -12,19 +12,29 @@ glance depends on fluffle. tk is independent of both, but it is what glance's la
 
 ## Quick start
 
+You need [uv](https://docs.astral.sh/uv/), [Claude Code](https://code.claude.com), `jq` and tmux.
+
 ```sh
 # fluffle (also installed by glance)
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.3#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.4#subdirectory=fluffle"
 
 # glance
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.1#subdirectory=glance"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.2#subdirectory=glance"
 
-# tk
+# tk, and the superpowers plugin it depends on (from the official marketplace)
+claude plugin marketplace add anthropics/claude-plugins-official
 claude plugin marketplace add ydgcam/fluffle-dash
 claude plugin install tk@fluffle-dash
 ```
 
-Then run `fluffle setup` (the on switch, hooks and MCP server; see fluffle's *Set up*), follow glance's and tk's *Set up* sections, and run `glance doctor`.
+If your shell can't find `fluffle` or `glance` afterwards, run `uv tool update-shell` and open a new terminal.
+
+Then:
+
+1. `fluffle setup`: the on switch, the hooks and the MCP server ([fluffle's *Set up*](fluffle/README.md#set-up)).
+2. glance's config and tokens ([glance's *Set up*](glance/README.md#set-up)).
+3. A tk profile and access to your tracker and PR host ([tk's *Set up*](plugin/README.md#set-up)).
+4. `glance doctor`, which checks all of the above. Then restart your Claude Code sessions so they load the hooks, the MCP server and the plugin.
 
 ## Shared configuration
 

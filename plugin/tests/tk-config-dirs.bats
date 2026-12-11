@@ -1,6 +1,5 @@
 #!/usr/bin/env bats
-# Where ticket-profile and wt-serve look for their machine-local config: the env var, else ~/.config/tk/...,
-# else the older ~/.config/claude-env/... when only that one exists.
+# Where ticket-profile and wt-serve look for their machine-local config: the env var, else ~/.config/tk/...
 
 load helpers
 
@@ -20,24 +19,10 @@ profile() {
     printf -- '---\ntracker: github\n---\n' > "$1/$2.md"
 }
 
-@test "ticket-profile: new dir by default" {
+@test "ticket-profile: ~/.config/tk/profiles by default" {
     profile "$HOME/.config/tk/profiles" newp
     run "$TP" list
     [ "$status" -eq 0 ]
-    [ "$output" = "newp" ]
-}
-
-@test "ticket-profile: the older dir when only it exists" {
-    profile "$HOME/.config/claude-env/ticket-profiles" oldp
-    run "$TP" list
-    [ "$status" -eq 0 ]
-    [ "$output" = "oldp" ]
-}
-
-@test "ticket-profile: the new dir wins when both exist" {
-    profile "$HOME/.config/claude-env/ticket-profiles" oldp
-    profile "$HOME/.config/tk/profiles" newp
-    run "$TP" list
     [ "$output" = "newp" ]
 }
 
@@ -48,12 +33,9 @@ profile() {
     [ "$output" = "envp" ]
 }
 
-@test "wt-serve: conf dir order is env, new, then older" {
+@test "wt-serve: conf dir is the env var, else ~/.config/tk/wt-serve" {
     run "$WS" conf app
     [ "$status" -eq 3 ] && [[ "$output" == *"$HOME/.config/tk/wt-serve/app.conf"* ]] || false
-    mkdir -p "$HOME/.config/claude-env/wt-serve"
-    run "$WS" conf app
-    [[ "$output" == *"$HOME/.config/claude-env/wt-serve/app.conf"* ]] || false
     mkdir -p "$HOME/.config/tk/wt-serve"
     run "$WS" conf app
     [[ "$output" == *"$HOME/.config/tk/wt-serve/app.conf"* ]] || false

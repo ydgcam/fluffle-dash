@@ -1,6 +1,6 @@
 # tk: ticket workflow skills for Claude Code
 
-Five skills that carry one ticket workflow across trackers and PR hosts (Jira, GitHub, Bitbucket):
+Five skills that carry one ticket workflow across trackers and PR hosts (Jira, GitHub, Bitbucket), plus `wt-serve`, which they use:
 
 | Skill | What it does |
 |---|---|
@@ -17,31 +17,53 @@ If another skill of yours has the same name, the bare name runs yours; `/tk:star
 
 ## Install
 
+`tk` depends on the `superpowers` plugin, which comes from the official marketplace. Add both marketplaces, then install:
+
 ```sh
+claude plugin marketplace add anthropics/claude-plugins-official
 claude plugin marketplace add ydgcam/fluffle-dash
 claude plugin install tk@fluffle-dash
 ```
 
-`tk` depends on the `superpowers` plugin from `claude-plugins-official`, which is installed with it.
+`superpowers` is installed along with `tk`. Restart Claude Code (or run `/reload-plugins`) to load them. `claude plugin list` should show both as enabled.
 
-## Profiles
+## Set up
 
-The skills read a machine-local profile that names your tracker, PR host and conventions. Profiles live in `~/.config/tk/profiles/<name>.md`. The older `~/.config/claude-env/ticket-profiles/` is still read when it is the only one present. Start from `ticket-kit/profile-template.md`:
+### 1. A profile
+
+The skills read a machine-local profile that names your tracker, PR host and conventions. Profiles live in `~/.config/tk/profiles/<name>.md`. Start from the template that comes with the plugin:
 
 ```sh
 mkdir -p ~/.config/tk/profiles
-cp "$(claude plugin path tk 2>/dev/null || echo <plugin dir>)/ticket-kit/profile-template.md" ~/.config/tk/profiles/work.md
+cp "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/fluffle-dash/plugin/ticket-kit/profile-template.md" \
+  ~/.config/tk/profiles/work.md
 ```
 
-Workplace details (sites, repos, emails, status names) belong in profiles, never in the skills.
+Then edit it: every field is explained in the template. Workplace details (sites, repos, emails, status names) belong in profiles, never in the skills. With several profiles, each one's `match_remotes` and `repo_roots` decide which applies; when that's unclear, the skills ask.
+
+### 2. Access to your tracker and PR host
+
+Set up the tools your profile's `tracker` and `pr_host` name:
+
+| Profile value | Needs |
+|---|---|
+| `github` (tracker or PR host) | [`gh`](https://cli.github.com/), logged in (`gh auth login`). Board operations also need `gh auth refresh -s project`. |
+| `jira` (tracker) | An MCP server registered as `jira` that provides the [mcp-atlassian](https://github.com/sooperset/mcp-atlassian) tools (`mcp__jira__*`). |
+| `bitbucket` (PR host) | An MCP server registered as `bitbucket` that provides the [mcp-server-atlassian-bitbucket](https://github.com/aashari/mcp-server-atlassian-bitbucket) tools (`mcp__bitbucket__bb_get`, `bb_post`). |
+
+Each MCP server's own README covers its credentials. Register it at user scope (`claude mcp add --scope user <name> ...`) so every session sees it.
+
+### 3. Try it
+
+In a repo your profile covers, run `/start-ticket <KEY>` (or a GitHub issue number). It announces the profile it picked, then fetches the ticket.
 
 ## wt-serve
 
-`wt-serve` reads per-service settings from `~/.config/tk/wt-serve/<service>.conf` (or the older `~/.config/claude-env/wt-serve/`). See the `wt-serve` skill for the format. It needs Docker.
+`wt-serve` reads per-service settings from `~/.config/tk/wt-serve/<service>.conf`. See the `wt-serve` skill for the format. It needs Docker.
 
 ## Requirements
 
-`git`, `jq`, `gh` for GitHub, and the Atlassian/Bitbucket access your profile names. Docker for `wt-serve`.
+`git` and `jq`, plus what your profile's tracker and PR host need (above). Docker for `wt-serve`.
 
 ## Development
 

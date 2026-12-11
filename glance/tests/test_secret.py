@@ -8,8 +8,6 @@ from glance.secret import SecretMissing, read_token
 from glance import secret as _secret
 
 KC_FNS = _secret.BUNDLED_KC_FNS
-# claude-env's own copy, which the bundled one must match; absent in the release layout.
-SHARED_KC_FNS = Path(__file__).resolve().parents[2] / "bin" / "kc-fns.sh"
 
 
 @pytest.fixture
@@ -65,14 +63,3 @@ def test_kc_fns_path_uses_the_bundled_copy(monkeypatch):
     assert bundled.is_file()
     assert secret.kc_fns_path() == str(bundled)
 
-
-def test_kc_fns_path_falls_back_to_bin(monkeypatch, tmp_path):
-    from glance import secret
-    monkeypatch.delenv("GLANCE_KC_FNS", raising=False)
-    monkeypatch.setattr(secret, "BUNDLED_KC_FNS", tmp_path / "missing.sh")
-    assert secret.kc_fns_path() == os.path.expanduser("~/bin/kc-fns.sh")
-
-
-@pytest.mark.skipif(not SHARED_KC_FNS.is_file(), reason="only inside claude-env")
-def test_bundled_kc_fns_is_the_shared_script():
-    assert KC_FNS.read_bytes() == SHARED_KC_FNS.read_bytes()

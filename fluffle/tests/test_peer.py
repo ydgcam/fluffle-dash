@@ -52,7 +52,7 @@ def test_is_claude():
     for c in ("claude", "/opt/homebrew/bin/claude --resume", "CLAUDE",
               "node /x/node_modules/@anthropic-ai/claude-code/cli.js"):
         assert peer.is_claude(c), c
-    for c in ("vim ~/.claude/x", "claude-env-thing", "-zsh", ""):
+    for c in ("vim ~/.claude/x", "claude-thing-x", "-zsh", ""):
         assert not peer.is_claude(c), c
 
 
@@ -198,7 +198,7 @@ def test_is_claude_by_executable_name():
     assert peer.is_claude("/Users/x/My Apps/claude --resume", "/Users/x/My Apps/claude")
     assert peer.is_claude("/Users/x/My Apps/claude", "claude")  # Linux: bare 15-char name
     assert not peer.is_claude("/Users/x/My Apps/vim", "/Users/x/My Apps/vim")
-    assert not peer.is_claude("claude-env-thing", "claude-env-thing")
+    assert not peer.is_claude("claude-thing-x", "claude-thing-x")
 
 
 def test_parse_comm_keeps_spaces():

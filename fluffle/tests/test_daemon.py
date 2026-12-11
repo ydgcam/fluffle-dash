@@ -184,17 +184,17 @@ async def test_invite_makes_names_unique_and_rejects_bad_ones(h):
 
 async def test_rename_member_announces_and_updates_info(h):
     await setup_fluffle(h, (("s1", "one"), ("s2", "two"), ("s3", "three")))
-    r = await ok(h, {"op": "rename_member", "sid": "s2", "name": "claude-env@fluffle/naming"})
-    assert r["name"] == "claude-env@fluffle-naming"
+    r = await ok(h, {"op": "rename_member", "sid": "s2", "name": "myrepo@fluffle/naming"})
+    assert r["name"] == "myrepo@fluffle-naming"
     for sid in ("s1", "s2", "s3"):
         text = (await ok(h, {"op": "drain", "sid": sid}))["text"]
         assert text.startswith("[fluffle system · fluffle tooling]\n"), sid
-        assert "│ two is now claude-env@fluffle-naming." in text, sid
+        assert "│ two is now myrepo@fluffle-naming." in text, sid
     info = await ok(h, {"op": "info", "sid": "s1"})
-    assert [m["name"] for m in info["members"]] == ["one", "claude-env@fluffle-naming", "three"]
-    r = await ok(h, {"op": "send", "sid": "s1", "to": "claude-env@fluffle-naming",
+    assert [m["name"] for m in info["members"]] == ["one", "myrepo@fluffle-naming", "three"]
+    r = await ok(h, {"op": "send", "sid": "s1", "to": "myrepo@fluffle-naming",
                      "kind": "status", "body": "hi"})
-    assert _no_ids(r["results"]) == [{"to": "claude-env@fluffle-naming", "state": "pending-delivery"}]
+    assert _no_ids(r["results"]) == [{"to": "myrepo@fluffle-naming", "state": "pending-delivery"}]
     r = await h.call({"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "hi"})
     assert r == {"ok": False, "error": "unknown recipient two"}
     text = (await ok(h, {"op": "drain", "sid": "s2"}))["text"]

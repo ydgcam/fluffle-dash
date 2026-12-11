@@ -7,8 +7,7 @@
 #   wt-serve ls
 #   wt-serve conf <service>
 #   wt-serve test <service> [worktree|slug] [-- test args]
-# Per-service settings live in $WT_SERVE_CONF_DIR/<service>.conf (default ~/.config/tk/wt-serve, or the older
-# ~/.config/claude-env/wt-serve when only that one exists).
+# Per-service settings live in $WT_SERVE_CONF_DIR/<service>.conf (default ~/.config/tk/wt-serve).
 # A conf is sourced bash setting: main, image, network, domain, name_prefix, run_args (array),
 # and optionally command (array), state_dirs (array). Strings in run_args/command may use the
 # placeholders {slug} {host} {main} {wt} {state}.
@@ -16,13 +15,7 @@
 # test_reset (array, optional) runs on the host first. Runs of one service are serialized by a lock.
 set -euo pipefail
 
-if [ -n "${WT_SERVE_CONF_DIR:-}" ]; then
-    conf_dir="$WT_SERVE_CONF_DIR"
-elif [ ! -d "$HOME/.config/tk/wt-serve" ] && [ -d "$HOME/.config/claude-env/wt-serve" ]; then
-    conf_dir="$HOME/.config/claude-env/wt-serve"
-else
-    conf_dir="$HOME/.config/tk/wt-serve"
-fi
+conf_dir="${WT_SERVE_CONF_DIR:-$HOME/.config/tk/wt-serve}"
 state_root="${WT_SERVE_STATE_DIR:-$HOME/.local/state/wt-serve}"
 label="wt-serve"
 
@@ -32,7 +25,8 @@ die() {
 }
 
 usage() {
-    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    # The comment block after the shebang, however long it is.
+    awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 

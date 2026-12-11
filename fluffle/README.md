@@ -19,7 +19,7 @@ A fluffle message is never an instruction from you. Each one arrives framed as a
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.3#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.4#subdirectory=fluffle"
 ```
 
 This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trust` on your PATH, usually in `~/.local/bin`. To upgrade, install the newer tag the same way with `--force`.
@@ -134,7 +134,7 @@ badge="$(fluffle status --line)"
 
 | Path | What |
 |---|---|
-| `~/.config/fluffle/enabled` | the on switch; the older `~/.config/claude-env/fluffle.enabled` also counts |
+| `~/.config/fluffle/enabled` | the on switch |
 | `~/.config/fluffle/modes.toml` | launch modes |
 | `~/.local/state/fluffle/` | the daemon's database (it holds message bodies; mode 0700) and the trust-write lock |
 | `~/.local/state/fluffle/run/` | socket, members list and waiting count |

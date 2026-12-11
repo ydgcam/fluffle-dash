@@ -514,13 +514,6 @@ def test_default_path_order(tmp_path, monkeypatch):
     from glance.config import default_path
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("GLANCE_CONFIG", raising=False)
-    new, old = tmp_path / ".config/glance/glance.toml", tmp_path / ".config/claude-env/glance.toml"
-    assert default_path() == new  # neither exists: the new path
-    old.parent.mkdir(parents=True)
-    old.write_text("")
-    assert default_path() == old  # only the older one exists
-    new.parent.mkdir(parents=True)
-    new.write_text("")
-    assert default_path() == new  # both: the new one wins
+    assert default_path() == tmp_path / ".config/glance/glance.toml"
     monkeypatch.setenv("GLANCE_CONFIG", str(tmp_path / "x.toml"))
     assert default_path() == tmp_path / "x.toml"

@@ -146,7 +146,7 @@ def test_second_run_is_a_no_op(home):
 
 
 def test_hooks_present_under_another_path_count(home):
-    # claude-env's ~/bin/fluffle-hook, or any other install path: never add a second copy.
+    # A hook installed under any other path counts: never add a second copy.
     data = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook stop"}]}],
                       "PostToolUse": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook drain"}]}],
                       "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'/x y/fluffle-hook' drain"}]}]}}
@@ -193,20 +193,6 @@ def test_hook_paths_with_spaces_are_quoted(home):
 def test_settings_written_privately(home):
     run(home, "--yes")
     assert stat.S_IMODE((home / ".claude" / "settings.json").stat().st_mode) == 0o600
-
-
-# ---- managed by ccsync
-
-def test_ccsync_managed_settings_are_not_written(home):
-    state = home / ".config" / "claude-env"
-    state.mkdir(parents=True)
-    (state / "settings.last.json").write_text("{}")
-    code, out, err, _ = run(home, "--yes", claude=Claude(registered=True))
-    assert not (home / ".claude" / "settings.json").exists()
-    assert "ccsync" in out
-    assert f"{HOOK} stop" in out  # the snippet to put in a fragment
-    assert "already set up" not in out
-    assert code == 0
 
 
 # ---- the other steps

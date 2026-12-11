@@ -60,7 +60,7 @@ load_modes = modes.load  # replaced in tests
 
 
 def prompt(kind: str, arg: str, prompts: dict[str, str] | None = None) -> str:
-    """The first prompt: the shortcut's template ([launch] in glance.toml; default the ticket-kit skill) with its
+    """The first prompt: the shortcut's template ([launch] in glance.toml; default the tk plugin's skill) with its
     placeholder filled. The arg is a Jira-style key, or for review a PR URL already validated by safe_pr_url;
     anything else is refused rather than passed on. A shortcut set to "" is off."""
     if kind not in LAUNCH_DEFAULTS:

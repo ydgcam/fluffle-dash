@@ -8,13 +8,13 @@ main() {
 event="${1:-}"
 case "$event" in stop | drain) ;; *) exit 0 ;; esac
 
-# On when FLUFFLE_ENABLED_FILE exists, if set; otherwise when ~/.config/fluffle/enabled or the older
-# ~/.config/claude-env/fluffle.enabled exists (mirrors fluffle.paths.enabled).
+# On when FLUFFLE_ENABLED_FILE exists, if set; otherwise when ~/.config/fluffle/enabled
+# exists (mirrors fluffle.paths.enabled).
 fluffle_enabled() {
     if [ -n "${FLUFFLE_ENABLED_FILE:-}" ]; then
         [ -e "$FLUFFLE_ENABLED_FILE" ]
     else
-        [ -e "$HOME/.config/fluffle/enabled" ] || [ -e "$HOME/.config/claude-env/fluffle.enabled" ]
+        [ -e "$HOME/.config/fluffle/enabled" ]
     fi
 }
 fluffle_enabled || exit 0
@@ -29,8 +29,8 @@ sid="$(printf '%s' "$payload" | jq -r '.session_id // empty' 2> /dev/null)"
 grep -qxF -- "$sid" "$rt/members" 2> /dev/null || exit 0
 
 # The python to run: FLUFFLE_PYTHON, else the one installed next to this script (a pip
-# or uv install, reached through a symlink), else claude-env's venv. Only claude-env's
-# venv needs PYTHONPATH; an installed copy must not be shadowed by it.
+# or uv install, reached through a symlink). PYTHONPATH is set only from
+# FLUFFLE_PYTHONPATH, so an installed copy is never shadowed.
 # Follow the symlink chain by hand: readlink -f is missing from older macOS and BSD.
 src="$0"
 while [ -L "$src" ]; do
@@ -41,16 +41,9 @@ while [ -L "$src" ]; do
     esac
 done
 here="$(cd "$(dirname "$src")" && pwd -P)"
-if [ -n "${FLUFFLE_PYTHON:-}" ]; then
-    py="$FLUFFLE_PYTHON"
-    pp="${FLUFFLE_PYTHONPATH:-$HOME/bin/scripts}"
-elif [ -x "$here/python" ]; then
-    py="$here/python"
-    pp="${FLUFFLE_PYTHONPATH:-}"
-else
-    py="$HOME/bin/scripts/env/bin/python"
-    pp="${FLUFFLE_PYTHONPATH:-$HOME/bin/scripts}"
-fi
+py="${FLUFFLE_PYTHON:-$here/python}"
+pp="${FLUFFLE_PYTHONPATH:-}"
+[ -x "$py" ] || exit 0
 printf '%s' "$payload" | PYTHONPATH="$pp" exec "$py" -m fluffle.hook "$event"
 }
 main "$@"; exit

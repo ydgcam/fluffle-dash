@@ -5,31 +5,31 @@ import pytest
 from fluffle import naming
 
 
-def sess(name="claude-env-d0", cwd="/home/u/claude-env"):
+def sess(name="myrepo-d0", cwd="/home/u/myrepo"):
     return {"sessionId": "s1", "name": name, "cwd": cwd}
 
 
 def test_normalize_name_keeps_at_sign():
-    assert naming.normalize_name("claude-env@feat/x y") == "claude-env@feat-x-y"
+    assert naming.normalize_name("myrepo@feat/x y") == "myrepo@feat-x-y"
     assert naming.normalize_name("  -peek‮[x]--") == "peek-x"
 
 
 def test_default_name_prefers_dir_and_branch():
-    assert naming.default_name(sess(), "fluffle-naming") == "claude-env@fluffle-naming"
-    assert naming.default_name(sess(), "feat/rename") == "claude-env@feat-rename"
+    assert naming.default_name(sess(), "fluffle-naming") == "myrepo@fluffle-naming"
+    assert naming.default_name(sess(), "feat/rename") == "myrepo@feat-rename"
 
 
 def test_same_repo_different_branches_are_distinguishable():
-    a = naming.default_name(sess("claude-env-d0"), "main")
-    b = naming.default_name(sess("claude-env-7f"), "fluffle-naming")
+    a = naming.default_name(sess("myrepo-d0"), "main")
+    b = naming.default_name(sess("myrepo-7f"), "fluffle-naming")
     assert a != b
 
 
 def test_default_name_falls_back_to_dir_then_agents_name():
-    assert naming.default_name(sess(), None) == "claude-env"
-    assert naming.default_name(sess(cwd="/home/u/claude-env/"), None) == "claude-env"
-    assert naming.default_name(sess(cwd=""), "main") == "claude-env-d0"
-    assert naming.default_name(sess(cwd="/"), None) == "claude-env-d0"
+    assert naming.default_name(sess(), None) == "myrepo"
+    assert naming.default_name(sess(cwd="/home/u/myrepo/"), None) == "myrepo"
+    assert naming.default_name(sess(cwd=""), "main") == "myrepo-d0"
+    assert naming.default_name(sess(cwd="/"), None) == "myrepo-d0"
     assert naming.default_name({"name": "x y"}, None) == "x-y"
     assert naming.default_name({}, None) == ""
 

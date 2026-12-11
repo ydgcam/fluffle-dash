@@ -4,19 +4,16 @@ import os
 import subprocess
 from pathlib import Path
 
-DEFAULT_KC_FNS = "~/bin/kc-fns.sh"
 # Shipped with glance so it needs nothing else installed; GLANCE_KC_FNS overrides it.
 BUNDLED_KC_FNS = Path(__file__).resolve().with_name("kc-fns.sh")
 
 
 def kc_fns_path() -> str:
-    """GLANCE_KC_FNS, else the copy bundled with glance, else ~/bin/kc-fns.sh."""
+    """GLANCE_KC_FNS, else the copy bundled with glance."""
     env = os.environ.get("GLANCE_KC_FNS")
     if env:
         return os.path.expanduser(env)
-    if BUNDLED_KC_FNS.is_file():
-        return str(BUNDLED_KC_FNS)
-    return os.path.expanduser(DEFAULT_KC_FNS)
+    return str(BUNDLED_KC_FNS)
 
 
 class SecretMissing(Exception):

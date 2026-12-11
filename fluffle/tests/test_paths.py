@@ -1,19 +1,14 @@
-"""fluffle.paths: the on/off flag's locations, and the trust lock's home."""
+"""fluffle.paths: the on/off flag's location, and the trust lock's home."""
 from fluffle import paths, trust
 
 
-def test_enabled_by_the_new_or_the_older_flag(tmp_path, monkeypatch):
+def test_enabled_by_the_flag_file(tmp_path, monkeypatch):
     monkeypatch.delenv("FLUFFLE_ENABLED_FILE", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     assert not paths.enabled()
-    old = tmp_path / ".config/claude-env/fluffle.enabled"
-    old.parent.mkdir(parents=True)
-    old.touch()
-    assert paths.enabled()
-    old.unlink()
-    new = tmp_path / ".config/fluffle/enabled"
-    new.parent.mkdir(parents=True)
-    new.touch()
+    flag = tmp_path / ".config/fluffle/enabled"
+    flag.parent.mkdir(parents=True)
+    flag.touch()
     assert paths.enabled()
 
 

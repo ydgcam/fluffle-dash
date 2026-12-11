@@ -4,7 +4,7 @@ load helpers
 
 setup() {
     setup_env
-    export TICKET_PROFILES_DIR="$HOME/.config/claude-env/ticket-profiles"
+    export TICKET_PROFILES_DIR="$HOME/.config/tk/profiles"
     mkdir -p "$TICKET_PROFILES_DIR"
     cat > "$TICKET_PROFILES_DIR/work.md" <<'P'
 ---

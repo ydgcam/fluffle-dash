@@ -22,7 +22,7 @@ JIRA = JiraConfig(
 
 
 def make_cfg(jira=JIRA, found=True) -> Config:
-    return Config(Refresh(), None, [], jira, [], Path("~/.config/claude-env/glance.toml"), found)
+    return Config(Refresh(), None, [], jira, [], Path("~/.config/glance/glance.toml"), found)
 
 
 def good_handler(requests=None):
@@ -160,7 +160,7 @@ async def test_doctor_strips_control_characters_from_details():
         return good_handler()(req)
 
     warning = "unknown key jira.\x1b[2Jx"
-    cfg = Config(Refresh(), None, [], JIRA, [warning], Path("~/.config/claude-env/glance.toml"), True)
+    cfg = Config(Refresh(), None, [], JIRA, [warning], Path("~/.config/glance/glance.toml"), True)
     code, text = await run(cfg, client_for(handler))
     assert code == 1
     assert "\x1b" not in text
@@ -181,7 +181,7 @@ REVIEWS = ReviewsConfig(workspace="example-workspace", repos=("repo-a", "repo-b"
 
 
 def bb_cfg(reviews=REVIEWS, jira=None) -> Config:
-    return Config(Refresh(), None, [], jira, [], Path("~/.config/claude-env/glance.toml"), True, reviews)
+    return Config(Refresh(), None, [], jira, [], Path("~/.config/glance/glance.toml"), True, reviews)
 
 
 def link(path, pr_id, href):

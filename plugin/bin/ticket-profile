@@ -8,15 +8,8 @@
 #   ticket-profile list
 set -euo pipefail
 
-# Profiles: $TICKET_PROFILES_DIR, else ~/.config/tk/profiles, else the older ~/.config/claude-env/ticket-profiles
-# when only that one exists.
-if [ -n "${TICKET_PROFILES_DIR:-}" ]; then
-    dir="$TICKET_PROFILES_DIR"
-elif [ ! -d "$HOME/.config/tk/profiles" ] && [ -d "$HOME/.config/claude-env/ticket-profiles" ]; then
-    dir="$HOME/.config/claude-env/ticket-profiles"
-else
-    dir="$HOME/.config/tk/profiles"
-fi
+# Profiles: $TICKET_PROFILES_DIR, else ~/.config/tk/profiles.
+dir="${TICKET_PROFILES_DIR:-$HOME/.config/tk/profiles}"
 
 profile_file() {
     echo "$dir/$1.md"

@@ -2,8 +2,8 @@
 # Turn a pushed release tag into a GitHub Release (run by .github/workflows/release.yml).
 #   fluffle-vX.Y.Z / glance-vX.Y.Z: build that package's wheel and sdist into dist/ and attach them.
 #   tk-vX.Y.Z: a release with no files (the plugin is installed from the repo itself).
-# The tag must be annotated (ccsync writes the changelog section as its message, with --cleanup=verbatim
-# so its "## version" heading survives), and its version
+# The tag must be annotated, with the package's changelog section as its message (made with
+# `git tag -a --cleanup=verbatim` so its "## version" heading survives), and its version
 # must equal the package's own version, or nothing is released.
 # Usage: release.sh <tag> [--dry-run]   (--dry-run prints the plan and skips the build and gh)
 set -euo pipefail

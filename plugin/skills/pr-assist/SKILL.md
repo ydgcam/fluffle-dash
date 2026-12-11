@@ -397,5 +397,5 @@ plan, do **not** offer to; the user drives from here.
 - If phase 1 returns zero items after filtering, print that fact and
   stop — no phases 2 or 3 to run.
 - If the PR host is unreachable, follow the adapter's prerequisites
-  (e.g. invoke `mcpup` for an MCP-backed host, or check `gh auth
-  status`) and retry once.
+  (e.g. ask the user to reconnect an MCP-backed host with `/mcp`, or
+  check `gh auth status`) and retry once.

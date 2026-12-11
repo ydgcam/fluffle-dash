@@ -63,8 +63,8 @@ def has_transcript(sid: str) -> bool:
 
 
 def mcp_command() -> str:
-    """$FLUFFLE_MCP, else the fluffle-mcp on PATH (an installed fluffle), else claude-env's ~/bin/fluffle-mcp."""
-    return os.path.expanduser(os.environ.get("FLUFFLE_MCP") or shutil.which("fluffle-mcp") or "~/bin/fluffle-mcp")
+    """$FLUFFLE_MCP, else the fluffle-mcp on PATH (an installed fluffle), else the bare name."""
+    return os.path.expanduser(os.environ.get("FLUFFLE_MCP") or shutil.which("fluffle-mcp") or "fluffle-mcp")
 
 
 def prepare() -> Path:
