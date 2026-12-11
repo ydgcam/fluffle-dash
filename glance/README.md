@@ -28,7 +28,7 @@ glance supports **Jira Cloud** and **Bitbucket Cloud**. Every panel is optional:
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.0#subdirectory=glance"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.1#subdirectory=glance"
 ```
 
 This also installs fluffle. Upgrade by installing a newer tag with `--force`.

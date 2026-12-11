@@ -26,18 +26,27 @@ def _no_ids(results):
 
 
 async def setup_fluffle(h, sids=(("s1", "one"), ("s2", "two"))):
-    fluffle = await ok(h, {"op": "new_fluffle", "name": "tooling"})
-    for sid, name in sids:
-        await ok(h, {"op": "invite", "fluffle_id": fluffle["fluffle_id"], "sid": sid, "name": name})
-    original = h.session_pid
-    for sid, _ in sids:
-        listed = next((r.get("pid") for r in h.rows if r["sessionId"] == sid), 1)
+    # The courier stays off while setup runs: with COURIER_DELAY 0 a tick (every 0.05 s) could otherwise carry a
+    # join notice mid-setup, and a test would see that carry in h.couriered (or blocked on its gate) instead of
+    # its own. Setup drains everything it creates, so the courier history starts empty.
+    delay = daemon.COURIER_DELAY
+    daemon.COURIER_DELAY = float("inf")
+    try:
+        fluffle = await ok(h, {"op": "new_fluffle", "name": "tooling"})
+        for sid, name in sids:
+            await ok(h, {"op": "invite", "fluffle_id": fluffle["fluffle_id"], "sid": sid, "name": name})
+        original = h.session_pid
+        for sid, _ in sids:
+            listed = next((r.get("pid") for r in h.rows if r["sessionId"] == sid), 1)
 
-        async def as_listed(writer, pid=int(listed)):
-            return pid
-        h.session_pid = as_listed  # drain as the session's own process (#10)
-        await ok(h, {"op": "drain", "sid": sid})
-    h.session_pid = original
+            async def as_listed(writer, pid=int(listed)):
+                return pid
+            h.session_pid = as_listed  # drain as the session's own process (#10)
+            await ok(h, {"op": "drain", "sid": sid})
+        h.session_pid = original
+    finally:
+        daemon.COURIER_DELAY = delay
+    assert h.couriered == [], "setup_fluffle left courier history"
     return fluffle["fluffle_id"]
 
 
@@ -47,6 +56,13 @@ async def eventually(pred, timeout=2.0):
             return True
         await asyncio.sleep(0.02)
     return pred()
+
+
+def carried(h, name: str, needle: str) -> list[str]:
+    """Texts the courier carried to `name` that contain `needle`. A courier tick can land inside
+    setup_fluffle and carry a setup notice (to "one", say) first, so tests look for their own message,
+    never at h.couriered[0] or "anything couriered"."""
+    return [t for n, t in h.couriered if n == name and needle in t]
 
 
 async def test_status_delivered_request_held(h):
@@ -450,11 +466,9 @@ async def test_courier_called_for_idle_session_without_waiter(h, monkeypatch):
     await setup_fluffle(h)
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
     await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "hi two"})
-    assert await eventually(lambda: h.couriered)
-    name, text = h.couriered[0]
-    assert name == "two" and "│ hi two" in text
+    assert await eventually(lambda: carried(h, "two", "│ hi two"))
     await asyncio.sleep(0.2)
-    assert len(h.couriered) == 1
+    assert len(carried(h, "two", "")) == 1
     assert (await ok(h, {"op": "drain", "sid": "s2"}))["text"] == ""
 
 
@@ -464,10 +478,7 @@ async def test_couriered_text_carries_the_message_id(h, monkeypatch):
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
     r = await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "hi two"})
     sent = r["results"][0]["id"]
-    assert await eventually(lambda: h.couriered)
-    name, text = h.couriered[0]
-    assert name == "two"
-    assert f"[fluffle message #{sent} " in text
+    assert await eventually(lambda: carried(h, "two", f"[fluffle message #{sent} "))
 
 
 async def test_courier_addresses_agents_name_after_member_rename(h, monkeypatch):
@@ -771,12 +782,13 @@ async def test_internal_error_gets_error_response(h, monkeypatch):
 
 async def test_courier_failure_wakes_held_waiter(h, monkeypatch):
     monkeypatch.setattr(daemon, "COURIER_DELAY", 0.0)
-    h.courier_fails = True
-    h.courier_gate = asyncio.Event()
     await setup_fluffle(h)
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
+    # Only after setup: a courier tick inside setup must not block on the gate with a join notice.
+    h.courier_fails = True
+    h.courier_gate = asyncio.Event()
     await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "hi two"})
-    assert await eventually(lambda: h.couriered)
+    assert await eventually(lambda: carried(h, "two", "│ hi two"))  # this message is now in flight
     waiter = asyncio.create_task(h.call({"op": "wait", "sid": "s2"}))
     await asyncio.sleep(0.1)
     assert not waiter.done()  # message is in flight with the courier
@@ -870,9 +882,8 @@ async def test_operator_send_couriered(h, monkeypatch):
     fluffle = await setup_fluffle(h)
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
     await ok(h, {"op": "operator_send", "fluffle_id": fluffle, "to": "two", "body": "hi two"})
-    assert await eventually(lambda: h.couriered)
-    name, text = h.couriered[0]
-    assert name == "two" and OPERATOR_HEADER.match(text) and "│ hi two" in text
+    assert await eventually(lambda: carried(h, "two", "│ hi two"))
+    assert OPERATOR_HEADER.match(carried(h, "two", "│ hi two")[0])
 
 
 async def test_operator_send_matches_names_case_insensitively(h):
@@ -1252,22 +1263,23 @@ async def test_fluffle_rename_and_delete_are_operator_only(h):
 async def test_delete_fluffle_cancels_courier_in_flight(h, monkeypatch):
     # Deleting a fluffle stops its work: a courier already carrying its mail is cancelled.
     monkeypatch.setattr(daemon, "COURIER_DELAY", 0.0)
-    h.courier_gate = asyncio.Event()
     fluffle_id = await setup_fluffle(h)
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
+    h.courier_gate = asyncio.Event()  # after setup, so only this test's message waits on it
     await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "all tests green"})
-    assert await eventually(lambda: h.couriered)
+    assert await eventually(lambda: carried(h, "two", "│ all tests green"))
     await ok(h, {"op": "delete_fluffle", "fluffle_id": fluffle_id})
-    assert await eventually(lambda: h.courier_cancelled == ["two"])
+    # every courier of the fluffle is cancelled; a setup notice may be in flight to "one" as well
+    assert await eventually(lambda: "two" in h.courier_cancelled)
 
 
 async def test_remove_member_cancels_courier_in_flight(h, monkeypatch):
     monkeypatch.setattr(daemon, "COURIER_DELAY", 0.0)
-    h.courier_gate = asyncio.Event()
     await setup_fluffle(h)
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
+    h.courier_gate = asyncio.Event()  # after setup, so only this test's message waits on it
     await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "all tests green"})
-    assert await eventually(lambda: h.couriered)
+    assert await eventually(lambda: carried(h, "two", "│ all tests green"))
     await ok(h, {"op": "remove", "sid": "s2"})
     assert await eventually(lambda: h.courier_cancelled == ["two"])
 

@@ -1,6 +1,6 @@
 [project]
 name = "fluffle"
-version = "0.1.2"
+version = "0.1.3"
 description = "Let local Claude Code sessions message each other in invite-only groups, with you as the switchboard."
 readme = "README.md"
 license = "0BSD"

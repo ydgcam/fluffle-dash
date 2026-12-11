@@ -14,10 +14,10 @@ glance depends on fluffle. tk is independent of both, but it is what glance's la
 
 ```sh
 # fluffle (also installed by glance)
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.2#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.3#subdirectory=fluffle"
 
 # glance
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.0#subdirectory=glance"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.1#subdirectory=glance"
 
 # tk
 claude plugin marketplace add ydgcam/fluffle-dash
