@@ -631,3 +631,35 @@ def test_stack_state_ignores_oneoff_containers():
     assert stack_state([web, run]) == "running"
     assert stack_state([_sc("db", "shop", 1.0, state="exited"), _sc("r", "shop", 2.0, oneoff=True)]) == "stopped"
     assert stack_state([web, _sc("db", "shop", 1.0, state="exited"), run]) == "partly running"
+
+
+WT_LABELS = (
+    "com.docker.compose.project=,com.docker.compose.service=,wt-serve.service=shop,"
+    "wt-serve.worktree=/Users/example/wt/shop-12,wt-serve.host=shop-12.localhost"
+)
+
+
+def test_parse_docker_wt_serve_labels():
+    c = parse_docker_ps(_docker_line(Labels=WT_LABELS))[0]
+    assert c.project is None and c.service is None
+    assert c.wt_service == "shop"
+    assert c.wt_worktree == "/Users/example/wt/shop-12"
+    assert c.wt_host == "shop-12.localhost"
+
+
+def test_parse_podman_wt_serve_labels():
+    labels = {"wt-serve.service": "shop", "wt-serve.worktree": "/Users/example/wt/shop-12"}
+    c = parse_podman_ps(json.dumps([_prow(Labels=labels)]))[0]
+    assert (c.wt_service, c.wt_worktree) == ("shop", "/Users/example/wt/shop-12")
+
+
+@pytest.mark.parametrize("labels", ["", "a=b", "wt-serve.service=,wt-serve.worktree= ", "wt-serve.service=shop"])
+def test_wt_serve_fields_need_both_labels(labels):
+    c = parse_docker_ps(_docker_line(Labels=labels))[0]
+    assert (c.wt_service, c.wt_worktree) == (None, None)
+
+
+def test_wt_host_optional_and_ignored_without_service():
+    labels = {"wt-serve.service": "shop", "wt-serve.worktree": "/w"}
+    assert parse_podman_ps(json.dumps([_prow(Labels=labels)]))[0].wt_host is None
+    assert parse_podman_ps(json.dumps([_prow(Labels={"wt-serve.host": "h.localhost"})]))[0].wt_host is None

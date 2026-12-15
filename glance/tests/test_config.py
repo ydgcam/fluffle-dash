@@ -517,3 +517,20 @@ def test_default_path_order(tmp_path, monkeypatch):
     assert default_path() == tmp_path / ".config/glance/glance.toml"
     monkeypatch.setenv("GLANCE_CONFIG", str(tmp_path / "x.toml"))
     assert default_path() == tmp_path / "x.toml"
+
+
+# --- [needs] ------------------------------------------------------------------------------------------------------
+
+def test_needs_defaults_and_values(tmp_path):
+    from glance.config import NeedsConfig
+
+    assert load(tmp_path / "none.toml").needs == NeedsConfig(True, True, True, False)
+    assert load(EXAMPLE).needs == NeedsConfig()
+    cfg = load(write(tmp_path, "[needs]\nprs = false\nbell = true\nmystery = 1\n"))
+    assert cfg.needs == NeedsConfig(sessions=True, fluffle=True, prs=False, bell=True)
+    assert any("mystery" in w for w in cfg.warnings)
+
+
+def test_needs_values_must_be_booleans(tmp_path):
+    with pytest.raises(ConfigError):
+        load(write(tmp_path, '[needs]\nbell = "yes"\n'))

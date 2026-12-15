@@ -461,24 +461,52 @@ async def test_unknown_op_and_bad_json(h):
     assert resp["ok"] is False
 
 
-async def test_courier_called_for_idle_session_without_waiter(h, monkeypatch):
+async def test_courier_wakes_idle_session_and_leaves_mail_for_the_hook(h, monkeypatch):
+    # The courier only wakes the session; the mail stays pending for the hook to deliver in the woken turn.
     monkeypatch.setattr(daemon, "COURIER_DELAY", 0.0)
     await setup_fluffle(h)
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
     await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "hi two"})
-    assert await eventually(lambda: carried(h, "two", "│ hi two"))
+    assert await eventually(lambda: carried(h, "two", ""))
     await asyncio.sleep(0.2)
-    assert len(carried(h, "two", "")) == 1
-    assert (await ok(h, {"op": "drain", "sid": "s2"}))["text"] == ""
+    assert carried(h, "two", "") == [daemon.wake_text(1)]  # one wake: the same mail never wakes twice
+    assert "│ hi two" in (await ok(h, {"op": "drain", "sid": "s2"}))["text"]
 
 
-async def test_couriered_text_carries_the_message_id(h, monkeypatch):
+def test_wake_text_is_fixed_apart_from_the_count():
+    assert "1 new fluffle message " in daemon.wake_text(1)
+    assert "3 new fluffle messages " in daemon.wake_text(3)
+    assert daemon.wake_text(2).replace("2", "N") == daemon.wake_text(5).replace("5", "N")
+
+
+async def test_wake_carries_no_peer_text_even_behind_a_long_message(h, monkeypatch):
+    # A long pending message (a digest, say) once made every courier run fail its verbatim copy and blocked the
+    # queue behind it. The wake is short and fixed whatever is pending, and holds none of it.
     monkeypatch.setattr(daemon, "COURIER_DELAY", 0.0)
     await setup_fluffle(h)
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
-    r = await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "hi two"})
-    sent = r["results"][0]["id"]
-    assert await eventually(lambda: carried(h, "two", f"[fluffle message #{sent} "))
+    long_body = "secret plan " + "x" * 5000
+    await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": long_body})
+    await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "short one"})
+    assert await eventually(lambda: carried(h, "two", ""))
+    text = carried(h, "two", "")[0]
+    assert text in (daemon.wake_text(1), daemon.wake_text(2))
+    assert "secret" not in text and "short one" not in text
+    drained = (await ok(h, {"op": "drain", "sid": "s2"}))["text"]
+    assert "secret plan" in drained and "short one" in drained
+
+
+async def test_courier_wakes_again_only_for_newer_mail(h, monkeypatch):
+    monkeypatch.setattr(daemon, "COURIER_DELAY", 0.0)
+    await setup_fluffle(h)
+    await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
+    await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "first"})
+    assert await eventually(lambda: len(carried(h, "two", "")) == 1)
+    await asyncio.sleep(0.2)
+    assert len(carried(h, "two", "")) == 1  # still pending, but already woken for it
+    await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "second"})
+    assert await eventually(lambda: len(carried(h, "two", "")) == 2)
+    assert carried(h, "two", "")[1] == daemon.wake_text(2)  # counts everything waiting, not just the new one
 
 
 async def test_courier_addresses_agents_name_after_member_rename(h, monkeypatch):
@@ -490,15 +518,13 @@ async def test_courier_addresses_agents_name_after_member_rename(h, monkeypatch)
     await ok(h, {"op": "rename_member", "sid": "s2", "name": "reviewer"})
     await ok(h, {"op": "drain", "sid": "s1"})
     await ok(h, {"op": "send", "sid": "s1", "to": "reviewer", "kind": "status", "body": "hi"})
-    assert await eventually(lambda: any("│ hi" in t for _, t in h.couriered))
-    # The message for "reviewer" goes to the agents name "two"; nothing is ever addressed to the
-    # fluffle name. "one" may get the rename notice by courier too, depending on timing.
-    assert {name for name, t in h.couriered if "│ hi" in t} == {"two"}
+    assert await eventually(lambda: carried(h, "two", ""))
+    # The wake for "reviewer" goes to the agents name "two"; nothing is ever addressed to the
+    # fluffle name. "one" may get a wake for the rename notice too, depending on timing.
     assert "reviewer" not in {name for name, _ in h.couriered}
     assert {name for name, _ in h.couriered} <= {"one", "two"}
-    text = "\n".join(t for name, t in h.couriered if name == "two")
-    assert "│ two is now reviewer." in text
-    assert (await ok(h, {"op": "drain", "sid": "s2"}))["text"] == ""
+    text = (await ok(h, {"op": "drain", "sid": "s2"}))["text"]
+    assert "│ hi" in text and "│ two is now reviewer." in text
 
 
 async def test_courier_not_called_when_waiter_held(shortdir, monkeypatch):
@@ -548,8 +574,33 @@ async def test_courier_runs_for_unknown_mode(h, monkeypatch):
     await ok(h, {"op": "invite", "fluffle_id": fluffle["fluffle_id"], "sid": "s2", "name": "two"})
     assert await eventually(lambda: h.couriered)
     name, text = h.couriered[0]
-    assert name == "two" and "[fluffle system · fluffle tooling]" in text
-    assert (await ok(h, {"op": "drain", "sid": "s2"}))["text"] == ""
+    assert name == "two" and text == daemon.wake_text(1)
+    assert "[fluffle system · fluffle tooling]" in (await ok(h, {"op": "drain", "sid": "s2"}))["text"]
+
+
+def test_courier_retry_delay_doubles_to_a_cap():
+    first = daemon.courier_retry_delay(None)
+    assert first == daemon.COURIER_RETRY_MIN
+    assert daemon.courier_retry_delay(first) == 2 * first
+    assert daemon.courier_retry_delay(daemon.COURIER_RETRY_MAX) == daemon.COURIER_RETRY_MAX
+    assert daemon.courier_retry_delay(daemon.COURIER_RETRY_MAX * 0.75) == daemon.COURIER_RETRY_MAX
+
+
+async def test_courier_backs_off_after_a_failure_and_resets_on_success(h, monkeypatch):
+    monkeypatch.setattr(daemon, "COURIER_DELAY", 0.0)
+    monkeypatch.setattr(daemon, "COURIER_RETRY_MIN", 0.5)
+    await setup_fluffle(h)
+    await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
+    h.courier_fails = True
+    await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "hi two"})
+    assert await eventually(lambda: len(carried(h, "two", "")) == 1)
+    await asyncio.sleep(0.25)  # several 0.05 s ticks, all inside the 0.5 s backoff
+    assert len(carried(h, "two", "")) == 1
+    h.courier_fails = False
+    assert await eventually(lambda: len(carried(h, "two", "")) == 2)  # the retry, after the backoff
+    await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "again"})
+    # The success cleared the backoff: new mail wakes at once, not 1 s (the doubled delay) later.
+    assert await eventually(lambda: len(carried(h, "two", "")) == 3, timeout=0.4)
 
 
 async def test_courier_failure_leaves_message_pending(h, monkeypatch):
@@ -780,21 +831,18 @@ async def test_internal_error_gets_error_response(h, monkeypatch):
     assert r["ok"] is False and r["error"].startswith("internal error")
 
 
-async def test_courier_failure_wakes_held_waiter(h, monkeypatch):
+async def test_courier_in_flight_does_not_hide_mail_from_a_waiter(h, monkeypatch):
+    # The courier carries only a wake, never the mail, so a waiter that arrives mid-run takes the mail at once.
     monkeypatch.setattr(daemon, "COURIER_DELAY", 0.0)
     await setup_fluffle(h)
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
     # Only after setup: a courier tick inside setup must not block on the gate with a join notice.
-    h.courier_fails = True
     h.courier_gate = asyncio.Event()
     await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "hi two"})
-    assert await eventually(lambda: carried(h, "two", "│ hi two"))  # this message is now in flight
-    waiter = asyncio.create_task(h.call({"op": "wait", "sid": "s2"}))
-    await asyncio.sleep(0.1)
-    assert not waiter.done()  # message is in flight with the courier
-    h.courier_gate.set()
-    r = await asyncio.wait_for(waiter, 2)
+    assert await eventually(lambda: carried(h, "two", ""))  # the wake is now in flight
+    r = await asyncio.wait_for(h.call({"op": "wait", "sid": "s2"}), 2)
     assert "│ hi two" in r["text"]
+    h.courier_gate.set()
 
 
 async def test_shutdown_op(h):
@@ -882,8 +930,9 @@ async def test_operator_send_couriered(h, monkeypatch):
     fluffle = await setup_fluffle(h)
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
     await ok(h, {"op": "operator_send", "fluffle_id": fluffle, "to": "two", "body": "hi two"})
-    assert await eventually(lambda: carried(h, "two", "│ hi two"))
-    assert OPERATOR_HEADER.match(carried(h, "two", "│ hi two")[0])
+    assert await eventually(lambda: carried(h, "two", daemon.wake_text(1)))
+    text = (await ok(h, {"op": "drain", "sid": "s2"}))["text"]
+    assert OPERATOR_HEADER.match(text) and "│ hi two" in text
 
 
 async def test_operator_send_matches_names_case_insensitively(h):
@@ -1267,7 +1316,7 @@ async def test_delete_fluffle_cancels_courier_in_flight(h, monkeypatch):
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
     h.courier_gate = asyncio.Event()  # after setup, so only this test's message waits on it
     await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "all tests green"})
-    assert await eventually(lambda: carried(h, "two", "│ all tests green"))
+    assert await eventually(lambda: carried(h, "two", daemon.wake_text(1)))
     await ok(h, {"op": "delete_fluffle", "fluffle_id": fluffle_id})
     # every courier of the fluffle is cancelled; a setup notice may be in flight to "one" as well
     assert await eventually(lambda: "two" in h.courier_cancelled)
@@ -1279,7 +1328,7 @@ async def test_remove_member_cancels_courier_in_flight(h, monkeypatch):
     await ok(h, {"op": "drain", "sid": "s2", "mode": "default"})
     h.courier_gate = asyncio.Event()  # after setup, so only this test's message waits on it
     await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "all tests green"})
-    assert await eventually(lambda: carried(h, "two", "│ all tests green"))
+    assert await eventually(lambda: carried(h, "two", daemon.wake_text(1)))
     await ok(h, {"op": "remove", "sid": "s2"})
     assert await eventually(lambda: h.courier_cancelled == ["two"])
 
@@ -2223,8 +2272,8 @@ async def test_delegate_notice_is_couriered_to_bigbun(h, monkeypatch):
     await with_bigbun(h)
     await ok(h, {"op": "drain", "sid": BIGBUN, "mode": "default"})
     await ok(h, {"op": "set_delegate", "on": True})
-    assert await eventually(
-        lambda: any(n == "personal-bd" and daemon.DELEGATE_ON_NOTICE in t for n, t in h.couriered))
+    assert await eventually(lambda: carried(h, "personal-bd", ""))
+    assert daemon.DELEGATE_ON_NOTICE in (await ok(h, {"op": "drain", "sid": BIGBUN}))["text"]
 
 
 async def test_new_bigbun_gets_off_notice_after_moved_on_notice(h):
@@ -3254,8 +3303,16 @@ async def test_roster_lists_live_fluffles_and_members(h):
     r = await ok(h, {"op": "roster"})
     assert r["fluffles"] == [{"id": fluffle_id, "name": "tooling"}]
     assert r["members"] == [{"fluffle_id": fluffle_id, "name": "one", "session_id": "s1", "away": False}]
-    assert r["bigbun"] is None
-    assert set(r) == {"ok", "fluffles", "members", "bigbun"}
+    assert r["bigbun"] is None and r["held"] == 0
+    assert set(r) == {"ok", "fluffles", "members", "bigbun", "held"}
+
+
+async def test_roster_counts_held_messages_without_bodies(h):
+    await setup_fluffle(h)
+    await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "request", "body": "SECRET please run it"})
+    await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "build is green"})
+    r = await ok(h, {"op": "roster"})
+    assert r["held"] == 1 and "SECRET" not in repr(r)
 
 
 async def test_roster_marks_away_and_names_bigbun(h):
@@ -3333,8 +3390,11 @@ async def test_held_review_notice_is_couriered_to_bigbun(h, monkeypatch):
     await with_bigbun(h)
     await ok(h, {"op": "set_delegate", "on": True})
     await ok(h, {"op": "drain", "sid": BIGBUN, "mode": "default"})
+    before = len(carried(h, "personal-bd", ""))
     held = await _held(h)
-    assert await eventually(lambda: any(n == "personal-bd" and f"request #{held} " in t for n, t in h.couriered))
+    # The held request wakes an idle Big Bun with no waiter; the notice itself comes through the hook.
+    assert await eventually(lambda: len(carried(h, "personal-bd", "")) > before)
+    assert f"request #{held} is held" in (await ok(h, {"op": "drain", "sid": BIGBUN}))["text"]
 
 
 def test_delegate_on_notice_lets_bigbun_approve_safe_requests_unasked():

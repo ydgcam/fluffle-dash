@@ -4,7 +4,8 @@ Three steps, each skipped when it is already done:
 
 1. The on switch: ~/.config/fluffle/enabled (fluffle.paths.enabled).
 2. The hooks in Claude Code's settings.json: Stop runs `fluffle-hook stop` (the session waits for mail), and
-   PostToolUse and UserPromptSubmit run `fluffle-hook drain` (collect anything waiting). A hook already present
+   PostToolUse and UserPromptSubmit run `fluffle-hook drain` (collect anything waiting); Notification and
+   SessionEnd run `fluffle-hook notify` / `end` (inside tmux, mark the window waiting / clear it). A hook already present
    under any path counts, so a hook installed elsewhere is never duplicated. The old file is backed up and
    the new one written in one step; a settings.json that doesn't parse is never touched.
 3. The MCP server, registered at user scope with `claude mcp add`.
@@ -31,6 +32,8 @@ HOOKS = (
     ("Stop", "stop", {"asyncRewake": True, "timeout": 7200}),
     ("PostToolUse", "drain", {"timeout": 5}),
     ("UserPromptSubmit", "drain", {"timeout": 5}),
+    ("Notification", "notify", {"timeout": 5}),  # marks the tmux window waiting, for glance's "needs you"
+    ("SessionEnd", "end", {"timeout": 5}),  # clears that mark
 )
 MCP_NAME = "fluffle"
 MCP_TIMEOUT = 60

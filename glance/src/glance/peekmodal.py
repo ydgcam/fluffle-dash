@@ -37,6 +37,7 @@ class PeekScreen(ModalScreen[None]):
         Binding("i", "dismiss(None)", "close"),
         Binding("e", "edit", "edit"),
     ]
+    HELP = PEEK_HELP  # the hint line under the body; a subclass with other keys says so here
 
     def __init__(self, title: str, fetch: Callable[[], Awaitable[Loaded]], *,
                  edit: Callable[[], object] | None = None):
@@ -52,7 +53,7 @@ class PeekScreen(ModalScreen[None]):
         with VerticalScroll():
             yield Static(self._title_text(), id="peek-title", markup=False)
             yield Static(Text("loading…", style="dim"), id="peek-body", markup=False)
-            yield Static(Text(PEEK_HELP + (EDIT_HELP if self._edit else ""), style="dim"), markup=False)
+            yield Static(Text(self.HELP + (EDIT_HELP if self._edit else ""), style="dim"), markup=False)
 
     def _title_text(self) -> Text:
         return Text(clean(self._title), style=f"bold {ACCENT}")

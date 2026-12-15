@@ -11,6 +11,7 @@ from glance.prwrites import (
     REQUEST_CHANGES,
     Person,
     candidates,
+    edit_snapshot,
     my_review,
     names,
     new_reviewers,
@@ -18,6 +19,7 @@ from glance.prwrites import (
     person,
     review_action,
     review_refusal,
+    reviewer_diff,
     reviewers,
     reviewers_refusal,
 )
@@ -64,9 +66,11 @@ def test_who_may_do_what():
     assert review_refusal(pr(author=ME), ME).startswith("that's your own PR")
     assert review_refusal(pr(), ME) is None
     assert review_refusal(pr(state="MERGED"), ME) == "the PR is merged"
-    assert reviewers_refusal(pr(), ME) == "reviewers can only be edited on your own PRs"
-    assert reviewers_refusal(pr(author=ME), ME) is None
-    assert reviewers_refusal(pr(author=ME, state="DECLINED"), ME) == "the PR is declined"
+    # Reviewers: any open PR, whoever wrote it; a closed one for no one.
+    assert reviewers_refusal(pr()) is None
+    assert reviewers_refusal(pr(author=ME)) is None
+    assert reviewers_refusal(pr(author=ME, state="DECLINED")) == "the PR is declined"
+    assert reviewers_refusal(pr(state="MERGED")) == "the PR is merged"
 
 
 @pytest.mark.parametrize("comments, tasks, want", [
@@ -102,6 +106,28 @@ def test_new_reviewers_keeps_unless_unticked():
     assert new_reviewers([sam, ghost], {SAM, ALEX}, offered) == [sam, ghost, alex]  # ghost wasn't offered: kept
     assert new_reviewers([sam, kim], {KIM}, offered) == [kim]
     assert names([]) == "(none)" and names([sam, kim]) == "Sam, Kim"
+
+
+@pytest.mark.parametrize("before, after, added, removed", [
+    (["Sam"], ["Sam", "Kim"], ["Kim"], []),
+    (["Sam", "Kim"], ["Kim"], [], ["Sam"]),
+    (["Sam", "Kim"], ["Kim", "Alex"], ["Alex"], ["Sam"]),
+    (["Kim", "Sam", "Alex"], ["Alex"], [], ["Kim", "Sam"]),
+    ([], [], [], []),
+])
+def test_reviewer_diff(before, after, added, removed):
+    people = {n: Person("{" + n.lower() + "}", n) for n in ("Sam", "Kim", "Alex")}
+    got = reviewer_diff([people[n] for n in before], [people[n] for n in after])
+    assert ([p.name for p in got[0]], [p.name for p in got[1]]) == (added, removed)
+
+
+def test_edit_snapshot_sees_what_a_reviewers_write_depends_on():
+    base = {"title": "t", "description": "d", "state": "OPEN", "reviewers": [{"uuid": SAM}], "comment_count": 1}
+    snap = edit_snapshot(base)
+    assert edit_snapshot({**base, "comment_count": 5}) == snap  # unrelated fields don't count
+    for change in ({"title": "t2"}, {"description": "d2"}, {"state": "MERGED"},
+                   {"reviewers": [{"uuid": SAM}, {"uuid": KIM}]}):
+        assert edit_snapshot({**base, **change}) != snap
 
 
 # --- the client's writes, over fake HTTP

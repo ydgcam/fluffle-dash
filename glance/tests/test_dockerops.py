@@ -1020,3 +1020,73 @@ async def test_prune_remembered_project_with_no_container_is_down(engine):
 
 def test_prune_plan_kept_volumes_default_empty():
     assert PrunePlan("docker", 3, [], [], [], [], None).kept_volumes == []
+
+
+# --- actions on a container outside any compose stack -----------------------------------------------------------
+
+
+def plain(engine="docker", state="exited", wt=None) -> Container:
+    service, worktree = wt or (None, None)
+    return Container(
+        name="scratch", image="alpine:3", state=state, status="Exited (0)", ports=(), project=None,
+        started_at=None, created=None, engine=engine, id="def456", wt_service=service, wt_worktree=worktree,
+    )
+
+
+WT = ("shop", "/Users/example/wt/shop-12")
+
+
+@pytest.mark.parametrize("engine", ["docker", "podman"])
+@pytest.mark.parametrize(("kind", "sub"), [
+    ("start", ["start"]),
+    ("stop", ["stop"]),
+    ("restart", ["restart"]),
+    ("rm", ["rm", "-f"]),
+])
+def test_container_command_plain(engine, kind, sub):
+    cmd = dockerops.container_command(kind, plain(engine))
+    assert cmd == Command([engine, *sub, "--", "def456"], None, None, f"{kind} scratch")
+
+
+def test_container_command_rm_keeps_volumes():
+    assert "-v" not in dockerops.container_command("rm", plain()).argv
+
+
+def test_container_command_wt_serve_rm_goes_through_the_script():
+    cmd = dockerops.container_command("rm", plain(wt=WT))
+    assert cmd == Command(["wt-serve", "down", "shop", "/Users/example/wt/shop-12"], None, None, "rm scratch")
+
+
+@pytest.mark.parametrize("kind", ["start", "stop", "restart"])
+def test_container_command_wt_serve_lifecycle_stays_plain(kind):
+    # `wt-serve up` re-derives the slug, so a container served with --slug would get a second container.
+    cmd = dockerops.container_command(kind, plain(wt=WT))
+    assert cmd.argv == ["docker", kind, "--", "def456"]
+
+
+def test_container_command_wt_serve_on_podman_is_plain():
+    # wt-serve only drives docker; a podman container that happens to carry its labels is a plain container.
+    assert dockerops.container_command("rm", plain("podman", wt=WT)).argv == ["podman", "rm", "-f", "--", "def456"]
+
+
+def test_container_command_refuses_compose_rows(wd):
+    with pytest.raises(OpError) as e:
+        dockerops.container_command("stop", container(wd))
+    assert e.value.text == dockerops.COMPOSE_ROW
+
+
+@pytest.mark.parametrize("kind", ["up", "down", "build", "build_nc", "prune", ""])
+def test_container_command_unknown_kind(kind):
+    with pytest.raises(ValueError):
+        dockerops.container_command(kind, plain())
+
+
+def test_container_command_without_id():
+    with pytest.raises(OpError):
+        dockerops.container_command("stop", Container("x", "", "exited", "", (), None, None, None, "docker", ""))
+
+
+def test_compose_command_still_refuses_plain_containers():
+    with pytest.raises(OpError) as e:
+        compose_command("up", plain())
+    assert e.value.text == dockerops.NOT_COMPOSE

@@ -995,6 +995,30 @@ def test_sessions_header():
     assert "state" not in render.sessions_body(SessionsView([], None), None, 100, 1000.0).plain
 
 
+def test_sessions_body_ticket_column():
+    out = render.sessions_body(_sessions_view(), None, 100, 1000.0, tickets={"s1": "DEMO-1"})
+    rows = lines(out)
+    assert "ticket" in header_line(out, "name")[1].plain
+    assert re.match(r". one\s+DEMO-1\s", rows[1])
+    assert re.match(r". two\s+—\s", rows[2])
+
+
+def test_sessions_body_ticket_column_drops_first_when_narrow():
+    tickets = {"s1": "DEMO-1"}
+    widths = [w for w in range(30, 120)
+              if "ticket" in render.sessions_body(_sessions_view(), None, w, 1000.0, tickets=tickets).plain]
+    assert widths and min(widths) > 30
+    narrow = min(widths) - 1
+    assert (render.sessions_body(_sessions_view(), None, narrow, 1000.0, tickets=tickets).plain
+            == render.sessions_body(_sessions_view(), None, narrow, 1000.0).plain)
+    assert "ticket" not in render.sessions_body(_sessions_view(), None, narrow, 1000.0, tickets=tickets).plain
+
+
+def test_sessions_body_no_ticket_column_when_no_row_has_one():
+    assert (render.sessions_body(_sessions_view(), None, 100, 1000.0, tickets={"zz": "DEMO-1"}).plain
+            == render.sessions_body(_sessions_view(), None, 100, 1000.0).plain)
+
+
 def test_sessions_selected_row_reversed():
     out = render.sessions_body(_sessions_view(), None, 100, 1000.0, selected="s2")
     marked = [n for n, line in enumerate(out.split("\n")) if any("reverse" in str(s.style) for s in line.spans)]
@@ -1370,3 +1394,77 @@ def test_draft_review_narrow_label_and_summary():
         assert all(cell_len(r) <= width for r in rows)
     assert render.reviews_summary(view).startswith("1 unsent · 1 to review · 0 re-review")
     assert "unsent" not in render.reviews_summary(ReviewsView([pr(REVIEW)], {}))
+
+
+# ---- cross-panel link marker
+
+
+def _starts_with_mark(text: Text, needle: str) -> bool:
+    return next(line for line in lines(text) if needle in line).startswith(render.LINK_MARK)
+
+
+def test_link_mark_is_not_the_background_session_glyph():
+    assert render.LINK_MARK != "◆"
+
+
+def test_sprint_linked_row_starts_with_mark_and_rest_aligned():
+    view = sprint_view([issue("DEMO-1"), issue("DEMO-2", "Other")])
+    plain = render.sprint_body(view, None, 100, NOW)
+    out = render.sprint_body(view, None, 100, NOW, linked=frozenset({"DEMO-2"}))
+    assert _starts_with_mark(out, "DEMO-2")
+    assert not _starts_with_mark(out, "DEMO-1")
+    assert all(cell_len(line) <= 100 for line in lines(out))
+    # Every line shifts by the same two cells, so the columns stay aligned.
+    assert [line[2:] for line in lines(out)] == lines(plain)
+    assert render.sprint_body(view, None, 100, NOW, linked=None) == plain
+    # A set, even an empty one, reserves the marker column so the table does not move as marks come and go.
+    empty = render.sprint_body(view, None, 100, NOW, linked=frozenset())
+    assert [line[2:] for line in lines(empty)] == lines(plain) and not _starts_with_mark(empty, "DEMO-2")
+
+
+def test_sessions_linked_row_starts_with_mark():
+    view = SessionsView([SessionRow(session("tui", "s1"), "—"),
+                         SessionRow(session("bg", "s2", "done", "background"), "—")], None)
+    plain = render.sessions_body(view, None, 80, 1000.0)
+    out = render.sessions_body(view, None, 80, 1000.0, linked=frozenset({"s2"}))
+    assert _starts_with_mark(out, "bg")
+    assert not _starts_with_mark(out, "tui")
+    assert [cell_len(a) for a in lines(out)] == [cell_len(b) for b in lines(plain)]
+    assert render.sessions_body(view, None, 80, 1000.0, linked=frozenset()) == plain
+
+
+def test_worktrees_linked_row_starts_with_mark():
+    feat = Worktree("/repos/app/.claude/worktrees/a07c", "def", "feat/x", False, False, None, None)
+    main = Worktree("/repos/app", "abc", "main", False, False, None, None)
+    repos = [RepoTrees("/repos/app", [TreeRow(main, TreeStatus(0, 0, 0), None),
+                                      TreeRow(feat, TreeStatus(0, 0, 0), None)], None)]
+    plain = render.worktrees_body(repos, {}, None, 80)
+    out = render.worktrees_body(repos, {}, None, 80, linked=frozenset({feat.path}))
+    assert _starts_with_mark(out, "feat/x")
+    assert not _starts_with_mark(out, "main")
+    assert [cell_len(a) for a in lines(out)] == [cell_len(b) for b in lines(plain)]
+    assert render.worktrees_body(repos, {}, None, 80, linked=frozenset()) == plain
+
+
+def test_reviews_linked_row_starts_with_mark():
+    view = ReviewsView([pr(REVIEW, pr_id=21), pr(REVIEW, pr_id=22)], {})
+    plain = render.reviews_body(view, None, 100, NOW, 5)
+    out = render.reviews_body(view, None, 100, NOW, 5, linked=frozenset({("repo-a", 22)}))
+    assert _starts_with_mark(out, "#22")
+    assert not _starts_with_mark(out, "#21")
+    assert "REVIEW" in next(line for line in lines(out) if "#22" in line)  # the kind still reads by its label
+    assert [cell_len(a) for a in lines(out)] == [cell_len(b) for b in lines(plain)]
+    assert render.reviews_body(view, None, 100, NOW, 5, linked=frozenset()) == plain
+
+
+def test_containers_linked_row_starts_with_mark_and_rest_aligned():
+    lists = two_engines()
+    plain = cbody(lists, STATS, DISK, TOTALS)
+    out = cbody(lists, STATS, DISK, TOTALS, linked=frozenset({("docker", DID["db"])}))
+    marked = [line for line in lines(out) if line.startswith(render.LINK_MARK)]
+    assert len(marked) == 1 and " db " in marked[0]
+    assert all(cell_len(line) <= 120 for line in lines(out))
+    assert [line[2:] for line in lines(out)] == lines(plain)
+    assert cbody(lists, STATS, DISK, TOTALS, linked=None) == plain
+    empty = cbody(lists, STATS, DISK, TOTALS, linked=frozenset())
+    assert [line[2:] for line in lines(empty)] == lines(plain) and render.LINK_MARK not in empty.plain

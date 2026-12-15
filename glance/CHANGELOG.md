@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0 (2026-12-15)
+
+- Ticket linking: with a sprint issue selected, its worktree, PR, sessions and wt-serve container are marked in the
+  other panels, and a selected session or container marks its ticket in sprint. Links come from the ticket key in
+  branch names.
+- The sessions panel shows the ticket each session is on (from its working directory's branch).
+- `G` on worktrees cleans up merged tickets: one list and one confirm, then for each ticket it removes the wt-serve
+  container (`wt-serve down`), kills idle sessions and removes the worktree. Branches are kept, and dirty
+  worktrees and busy sessions are skipped.
+- Containers: `l` logs (`r` reload, `f` follow), `e` shell in a new tmux window, `o` open the served URL. They work
+  on compose and standalone containers.
+- Containers outside a compose stack: `D` stop, `U` start, `S` restart, `X` remove (confirmed; wt-serve containers
+  are removed through `wt-serve down`).
+- "Need you": `● N need you · !` in the key bar, and `!` lists the items and jumps to one. It counts sessions waiting
+  at a prompt, fluffle requests held for you, and news on your own PRs. The new `[needs]` config turns each source
+  and the bell on or off.
+- `e` on reviews edits reviewers on any open PR in the panel, not only your own. The confirm shows the change, and
+  a Bitbucket permission refusal says write access is needed.
+- `glance doctor` checks for the hook behind waiting sessions.
+- Needs fluffle 0.1.6 for the held count and the waiting-session hook. With an older fluffle, those items show as
+  unknown.
+
 ## 0.1.3 (2026-12-11)
 
 - small fixes after testing spinning up from readme

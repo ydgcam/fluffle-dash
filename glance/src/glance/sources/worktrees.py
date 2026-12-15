@@ -3,6 +3,7 @@
 import asyncio
 import fnmatch
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -230,6 +231,18 @@ async def fetch_worktrees(
     return list(await asyncio.gather(*(_repo(r, untracked, runner, sem) for r in repos)))
 
 
+def worktree_for(path: str, worktree_paths: Iterable[str]) -> str | None:
+    """The deepest worktree path (normalized) at or above `path`, or None."""
+    target = os.path.normpath(path)
+    best = None
+    for tree in worktree_paths:
+        norm = os.path.normpath(tree)
+        if target == norm or target.startswith(norm.rstrip(os.sep) + os.sep):
+            if best is None or len(norm) > len(best):
+                best = norm
+    return best
+
+
 def session_counts(repos: list[RepoTrees], sessions: list[Session]) -> dict[str, int]:
     """Worktree path -> live sessions at or below it; the deepest worktree wins."""
     trees = {
@@ -241,12 +254,7 @@ def session_counts(repos: list[RepoTrees], sessions: list[Session]) -> dict[str,
     for s in sessions:
         if not s.cwd:
             continue
-        cwd = os.path.normpath(s.cwd)
-        best = None
-        for norm in trees:
-            if cwd == norm or cwd.startswith(norm.rstrip(os.sep) + os.sep):
-                if best is None or len(norm) > len(best):
-                    best = norm
+        best = worktree_for(s.cwd, trees)
         if best is not None:
             key = trees[best]
             counts[key] = counts.get(key, 0) + 1

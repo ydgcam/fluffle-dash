@@ -16,9 +16,17 @@ _VERBS = (
 # ("peek is done"); every other leading verb counts as an imperative.
 _STATUS_NEXT = r"(?:is|are|was|were)"
 _LEAD = r"(?:ok|okay|then|and|so|thanks|thx|also|now|next|sure)\b[\s,:-]*"
+# A leading verb counts only where a sentence starts: the start of the text,
+# after terminal punctuation and whitespace, or at the start of a line (past
+# any list marker). Mid-clause verbs ("tests pass, push is next") and verbs
+# inside words ("/code-review", "read-only") are not imperatives.
+_START = r"(?:(?:^|\n)[ \t]*(?:(?:[-*•>]|\d+[.)])[ \t]+)?|(?<=[.!?])\s+)"
+# Quoted material (code spans, fenced blocks, double-quoted text) names
+# commands and cites other messages; it is not addressed to the recipient.
+_QUOTED = re.compile(r"```.*?```|`[^`\n]*`|\"[^\"\n]*\"|\u201c[^\u201d\n]*\u201d", re.S)
 
 _PATTERNS = [
-    re.compile(rf"(?:^|[.!?;:,\n-]\s*)(?:{_LEAD})*(?:{_VERBS})\b(?!\s+{_STATUS_NEXT}\b)", re.I),
+    re.compile(rf"{_START}(?:{_LEAD})*(?:{_VERBS})\b(?![-:/])(?!\s+{_STATUS_NEXT}\b)", re.I),
     re.compile(r"\bplease\b", re.I),
     re.compile(r"\b(?:can|could|would|will)\s+you\b", re.I),
     re.compile(r"\b(?:don't|dont|do\s+not)\b", re.I),
@@ -29,5 +37,5 @@ _PATTERNS = [
 
 
 def looks_like_request(body: str) -> bool:
-    text = body.strip()
+    text = _QUOTED.sub(" _ ", body).strip()
     return any(p.search(text) for p in _PATTERNS)

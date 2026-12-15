@@ -135,6 +135,21 @@ def _reason(prefix: str, error: str) -> str:
     return error if error.lower().startswith(prefix) else f"{prefix}: {error}"
 
 
+LINK_MARK = "▸"  # not "◆": a background session's glyph is already that, in the same cell
+LINK_LEAD = len(LINK_MARK) + 1
+
+
+def _link_first_cell(row: Text) -> Text:
+    """`row` with its first cell (a lead blank or state glyph, never data) replaced by the link marker."""
+    return Text(LINK_MARK, style=ACCENT) + row[1:]
+
+
+def _with_lead(lines: list[Text], marked: set[int]) -> list[Text]:
+    """Every line shifted right by the marker cell and a gap; the lines in `marked` carry the marker in it."""
+    return [Text(LINK_MARK + " " if n in marked else " " * LINK_LEAD, style=ACCENT) + line
+            for n, line in enumerate(lines)]
+
+
 def _with_error(lines: list[Text], reason: str | None, width: int) -> Text:
     """Data lines, dimmed under a one-line reason when there is an error."""
     if reason is None:
@@ -242,19 +257,25 @@ def _fit_left(value: str, width: int) -> str:
 def sprint_body(view: SprintView | None, error: str | None, width: int, now: datetime,
                 selected: str | None = None, repos: Repos | None = None,
                 sort: Sort = SPRINT_DEFAULT, by_repo: bool = False, flags: dict[str, Flag] | None = None,
-                shown: list[str] | None = None) -> Text:
+                shown: list[str] | None = None, linked: frozenset[str] | None = None) -> Text:
     """Each open sprint: header, progress bar and its issues in display order (selected one reversed).
 
     A row is key, status, time in status, repo (dropped below REPO_MIN_WIDTH), summary. Grouped by repo, each repo
     gets a dim `name · count` line. A flagged issue's status reads `current→suggested`; order is by the real status.
     The sort column's header carries the arrow. `shown`, when given, is filled with the ids of the columns drawn.
+    `linked` None leaves the layout alone; any set (even empty) shifts every line right by LINK_LEAD, and rows whose key
+    is in it carry LINK_MARK there.
     """
     repos = repos or {}
     flags = flags or {}
     reason = _reason("jira", error) if error else None
     if view is None:
         return _with_error([], reason, width) if reason else Text("loading…", style="dim")
+    full_width = width
+    if linked is not None:
+        width -= LINK_LEAD
     lines: list[Text] = []
+    marked: set[int] = set()
     issues = [i for g in view.groups for i in g.issues]
     cols = sprint_columns(repos, now)
     mark = (label, sort.arrow) if (label := cols.label(sort)) else None
@@ -297,13 +318,17 @@ def sprint_body(view: SprintView | None, error: str | None, width: int, now: dat
         for section in arrange(g, repos, sort, by_repo, now):
             if section.title is not None:
                 lines.append(Text(f"{clean(section.title)} · {len(section.issues)}", style="dim"))
-            lines.extend(_sprint_row(i, key_w, status_w, age_w, repo_w, ages[i.key], repos, selected, flags)
-                         for i in section.issues)
+            for i in section.issues:
+                if linked and i.key in linked:
+                    marked.add(len(lines))
+                lines.append(_sprint_row(i, key_w, status_w, age_w, repo_w, ages[i.key], repos, selected, flags))
     if not issues:
         lines.append(Text("no issues in open sprints", style="dim"))
     if view.note:
         lines.append(Text(clean(view.note), style="dim"))
-    return _with_error(lines, reason, width)
+    if linked is not None:
+        lines = _with_lead(lines, marked)
+    return _with_error(lines, reason, full_width)
 
 
 def _sprint_row(i: Issue, key_w: int, status_w: int, age_w: int, repo_w: int, age_text: str,
@@ -344,8 +369,12 @@ def sessions_summary(view: SessionsView | None) -> str:
 
 
 def sessions_body(view: SessionsView | None, error: str | None, width: int, now: float,
-                  selected: str | None = None) -> Text:
-    """One row per session: state glyph, name, activity, cwd, fluffle label, age. `selected` (a session id) is reversed.
+                  selected: str | None = None, tickets: dict[str, str] | None = None,
+                  linked: frozenset[str] = frozenset()) -> Text:
+    """One row per session: state glyph, name, ticket, activity, cwd, fluffle label, age. `selected` (a session id) is
+    reversed. `tickets` maps session id to ticket key; the ticket column shows only when some listed session has a key,
+    and is the first column dropped when the cwd would get too narrow. A session id in `linked` has its state glyph
+    replaced by LINK_MARK (the state column still says it).
 
     Under the fluffle note (if any) and above the rows sits the column header; sessions_row_line mirrors this layout.
     """
@@ -366,15 +395,25 @@ def sessions_body(view: SessionsView | None, error: str | None, width: int, now:
     ages = [age(r.session.started_at / 1000, now) if r.session.started_at else "" for r in view.rows]
     age_w = max(_col(ages, 4), len("age")) if _col(ages, 4) else 0
     cwd_w = max(8, width - 2 - name_w - act_w - fluffle_w - age_w - 4 * len(GAP))
+    keys = [clean((tickets or {}).get(r.session.session_id, "")) or "—" for r in view.rows]
+    tick_w = _col(keys + ["ticket"], 20) if any(k != "—" for k in keys) else 0
+    if tick_w and width - 2 - name_w - act_w - fluffle_w - age_w - 4 * len(GAP) - tick_w - len(GAP) < 8:
+        tick_w = 0
+    if tick_w:
+        cwd_w -= tick_w + len(GAP)
     if view.rows:
-        lines.append(header([("name", name_w), ("state", act_w), ("cwd", cwd_w), ("fluffle", fluffle_w),
+        lines.append(header([("name", name_w), *([("ticket", tick_w)] if tick_w else []),
+                             ("state", act_w), ("cwd", cwd_w), ("fluffle", fluffle_w),
                              *([("age", age_w, "right")] if age_w else [])], width, lead="  "))
-    for r, name, act, fluffle, started in zip(view.rows, names, acts, fluffles, ages):
+    for r, name, key, act, fluffle, started in zip(view.rows, names, keys, acts, fluffles, ages):
         glyph, colour = ("◆", ACCENT) if r.session.kind == "background" else _GLYPHS.get(act, ("○", "dim"))
         row = Text()
         row.append(glyph + " ", style=colour)
         row.append(fit(name, name_w), style="bold")
         row.append(GAP)
+        if tick_w:
+            row.append(fit(key, tick_w), style="dim" if key == "—" else ACCENT)
+            row.append(GAP)
         row.append(fit(act, act_w), style=OK if act == "busy" else "dim")
         row.append(GAP)
         row.append(fit(tilde(clean(r.session.cwd)), cwd_w), style="dim")
@@ -383,6 +422,8 @@ def sessions_body(view: SessionsView | None, error: str | None, width: int, now:
         if age_w:
             row.append(GAP)
             row.append(started.rjust(age_w), style="dim")
+        if r.session.session_id in linked:
+            row = _link_first_cell(row)
         if selected is not None and r.session.session_id == selected:
             row.stylize("reverse")
         lines.append(row)
@@ -458,8 +499,10 @@ def worktrees_body(
     error: str | None,
     width: int,
     selected: str | None = None,
+    linked: frozenset[str] = frozenset(),
 ) -> Text:
-    """Each repo, then its worktrees: branch, path, change state, live session count."""
+    """Each repo, then its worktrees: branch, path, change state, live session count. A worktree path in `linked` has
+    LINK_MARK in its lead blank."""
     reason = _reason("worktrees", error) if error else None
     if repos is None:
         return _with_error([], reason, width) if reason else Text("loading…", style="dim")
@@ -486,7 +529,7 @@ def worktrees_body(
         if repo.repo == selected:
             head.stylize("reverse")
         lines.append(head)
-        for _ in repo.rows:
+        for tree_row in repo.rows:
             _, branch, path, tail = next(cells)
             row = Text("  ")
             row.append(fit(branch, branch_w), style=ACCENT)
@@ -494,7 +537,7 @@ def worktrees_body(
             row.append(fit(path, path_w), style="dim")
             row.append(GAP)
             row.append_text(tail)
-            lines.append(row)
+            lines.append(_link_first_cell(row) if tree_row.tree.path in linked else row)
     if not repos:
         lines.append(Text("no repos found", style="dim"))
     return _with_error(lines, reason, width)
@@ -736,20 +779,26 @@ def containers_row_line(lists: list[EngineList] | None, stats: dict | None, disk
 
 def containers_body(lists: list[EngineList] | None, stats: dict | None, disk: dict | None,
                     totals: list[EngineTotals] | None, cfg: ContainersConfig, error: str | None, width: int,
-                    selected: tuple | None = None, down: list[Stack] | None = None) -> Text:
+                    selected: tuple | None = None, down: list[Stack] | None = None,
+                    linked: frozenset[tuple[str, str]] | None = None) -> Text:
     """Per-engine totals on top, then each engine's compose stacks (with their state) and project-less running
     containers, then its remembered stacks that are down, then recent exited containers. The `selected` row key
     (see containers_rows) is reversed.
 
     Stats and disk are joined by (engine, id); anything not fetched yet shows "—". One engine's failure only
-    replaces that engine's totals line with a reason; the other engine's rows and totals stay.
+    replaces that engine's totals line with a reason; the other engine's rows and totals stay. Containers whose
+    (engine, id) is in `linked` carry LINK_MARK; `linked` None leaves the layout alone, any set (even empty) shifts every
+    line right by LINK_LEAD, so the table never moves as the marks come and go.
     """
     reason = _reason("containers", error) if error else None
+    full_width = width
+    if linked is not None:
+        width -= LINK_LEAD
     lines = _totals_lines(lists, totals, cfg, width)
     if lists is None:
         if reason is None:
             lines.append(Text("loading…", style="dim"))
-        return _with_error(lines, reason, width)
+        return _with_error(lines, reason, full_width)
     plan, shown, more_exited = _container_plan(lists, cfg, down)
 
     def cell(c: Container):
@@ -817,6 +866,7 @@ def containers_body(lists: list[EngineList] | None, stats: dict | None, disk: di
             return Text()
         return Text(f"[{engine}]" if full_tag else engine[:1].upper(), style=ACCENT) + Text(GAP)
 
+    marked: set[int] = set()
     for key, kind, payload in plan:
         if kind == "head":
             project, cs = payload
@@ -831,12 +881,16 @@ def containers_body(lists: list[EngineList] | None, stats: dict | None, disk: di
             line = row(*payload)
         if key == selected:
             line.stylize("reverse")
+        if linked and key[0] == "ctr" and key[1:] in linked:
+            marked.add(len(lines))
         lines.append(line)
     if more_exited:
         lines.append(Text(f"+{more_exited} more", style="dim"))
     if not plan:
         lines.append(Text("no containers", style="dim"))
-    return _with_error(lines, reason, width)
+    if linked is not None:
+        lines = _with_lead(lines, marked)
+    return _with_error(lines, reason, full_width)
 
 
 # ---- reviews
@@ -1044,9 +1098,9 @@ def reviews_summary(view: ReviewsView | None, sort: Sort = REVIEW_DEFAULT, group
 
 def reviews_body(view: ReviewsView | None, error: str | None, width: int, now: datetime, stale_days: int,
                  selected: int | None = None, sort: Sort = REVIEW_DEFAULT, grouped: bool = False,
-                 shown: list[str] | None = None) -> Text:
+                 shown: list[str] | None = None, linked: frozenset[tuple[str, int]] = frozenset()) -> Text:
     """One row per PR (kind, repo, #id, title, open tasks, reviewers, tail, age, stale mark), then per-repo errors
-    dimmed.
+    dimmed. A (repo, id) in `linked` has the glyph of its kind label replaced by LINK_MARK.
 
     Rows follow review_layout(view, sort, grouped): body line 1 + n (after the column header, and the one-line reason
     when there is an error) is layout row n, a group name or a PR; `selected` indexes the PRs in that order. Quiet
@@ -1136,6 +1190,8 @@ def reviews_body(view: ReviewsView | None, error: str | None, width: int, now: d
             row.append(_since(item.updated, now).rjust(age_w), style="dim")
         if stale_w:
             row.append(STALE if _stale(item, now, stale_days) else " " * stale_w, style=f"bold {WARN}")
+        if (item.repo, item.pr_id) in linked:
+            row = _link_first_cell(row)
         if n == selected:
             row.stylize("reverse")
         lines.append(row)

@@ -8,6 +8,7 @@ import shlex
 import shutil
 import sys
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -19,7 +20,10 @@ from textual.binding import Binding
 from textual.containers import Container
 from textual.widgets import Static
 
-from glance import debuglog, dockerops, gitops, keybar, launch, render, sessionops, stacks, transitions
+from fluffle import client as fluffle_client
+
+from glance import containerpeek, debuglog, dockerops, gitops, keybar, launch, needs, render, sessionops, stacks
+from glance import transitions
 from glance import adfview, prthread, prwrites
 from glance.bitbucket_api import NO_WRITE_SCOPE, BitbucketClient, BitbucketError
 from glance.browser import REFUSED, browser_argv, open_url, safe_pr_url
@@ -29,6 +33,8 @@ from glance.containermodals import (
     EnginePicker,
     LevelPicker,
     LogScreen,
+    LogsScreen,
+    NeedsPicker,
     PruneConfirmScreen,
     VolumeWarningScreen,
 )
@@ -57,7 +63,10 @@ from glance.peekmodal import PeekScreen
 from glance.reviewmodals import ReviewerPicker
 from glance.sources.reviews import ReviewItem, ReviewsSource, ReviewsView
 from glance.sources.ticket_prs import TicketPrsSource
-from glance.sprint_flags import Flag, flags as swimlane_flags
+from glance.sprint_flags import Flag, TicketPrs, flags as swimlane_flags
+from glance import ticketclean
+from glance.cleanmodal import STEP_WORDS, CleanupPicker
+from glance.ticketlink import EMPTY, TicketIndex, build as build_index, key_in_branch
 from glance.sprint_flags import UNSURE  # a flag with no clear target status
 from glance.sources.sessions import Session, SessionsView, fetch_sessions
 from glance.sources.ticket_repos import fetch_branches, project_of, repo_paths_for, repos_for, resolve
@@ -92,6 +101,16 @@ COOLDOWNS = {
     "available": COOLDOWN_NOTICE,
     "reviews": "bitbucket: wait a few seconds before refreshing again",
 }
+# A container outside any compose stack: panel kind -> container_command kind, and the success word for each.
+STANDALONE_KINDS = {"up": "start", "down": "stop", "restart": "restart", "rm": "rm"}
+STANDALONE_DONE = {"start": "started", "stop": "stopped", "restart": "restarted", "rm": "removed"}
+STANDALONE_ONLY = frozenset({"restart", "rm"})
+STANDALONE_ONLY_TEXT = "restart and remove are for containers outside a compose stack; use D / U here"
+NO_BUILD_TEXT = "can't build a container outside a compose stack"
+LOGS_TIMEOUT = 10
+REVIEWERS_RACED = "the PR changed while you were editing; nothing was sent. press e again"
+REVIEWERS_NEED_WRITE = "editing reviewers on someone else's PR needs write access to the repository"
+SHELL_TIMEOUT = 5
 FOOTER = " 1-6 zoom · 0 grid · tab focus · r refresh · R all · n new ticket · o open · ? help · q quit"
 HELP = "\n".join([
     "1-6  zoom a panel (sprint, reviews, available, sessions, worktrees, containers)",
@@ -100,9 +119,13 @@ HELP = "\n".join([
     "←→  sort by the column to the left / right · s  flip the sort (sprint, reviews, available)",
     "g  group sprint by repo, reviews by mine / assigned to me",
     "↑↓ select a repo · c checkout · p pull · P push · g gitclean (worktrees)",
+    "G  clean up merged tickets: wt-serve container, idle session, worktree (worktrees, one confirm)",
     "↑↓ select a session · enter go to · x kill (sessions)",
     "↑↓ select a stack or container · D down · U up · b build · B build no-cache · x prune (containers)",
-    "e  edit reviewers (your PR) · A approve / unapprove · C request changes / withdraw (reviews, confirmed)",
+    "  outside a compose stack: D stop · U start · S restart · X remove (containers)",
+    "  on a container: l logs (r reload · f follow) · e shell in a new tmux window · o open its URL (containers)",
+    "!  what needs you (sessions waiting, held fluffle requests, news on your PRs); enter goes there",
+    "e  edit reviewers (any open PR) · A approve / unapprove · C request changes / withdraw (reviews, confirmed)",
     "new claude session in a tmux pane, after a confirm: t start-ticket · c resume-ticket · a pr-assist (sprint)",
     "  a pr-assist on your own PR · v review-pr (reviews) · t start-ticket (available)",
     "i  peek: the selected ticket's description (sprint, available) or the PR's comments (reviews); esc or i closes",
@@ -194,6 +217,7 @@ class Sources:
     engine_run: Runner | None = None  # None: container actions off (prune listings)
     engine_stream: Streamer | None = None  # None: container actions off (compose and prune)
     ticket_prs: TicketPrsSource | None = None  # None: the swimlane check is off
+    needs: Callable[[], Awaitable["needs.Raw"]] | None = None  # None: the key bar's "needs you" badge is off
 
     @classmethod
     def default(cls, config: Config) -> "Sources":
@@ -226,8 +250,15 @@ class Sources:
         ticket_prs = None
         if bitbucket is not None and config.jira and config.sprint_flags:
             ticket_prs = TicketPrsSource(bitbucket, config.reviews)
+        attention = functools.partial(needs.fetch, run, _roster)
         return cls(fetch_sessions, worktrees, lists, sprint, client, reviews, available, bitbucket, stats, disk,
-                   branches, git=run, sessionops=run, engine_run=run, engine_stream=stream, ticket_prs=ticket_prs)
+                   branches, git=run, sessionops=run, engine_run=run, engine_stream=stream, ticket_prs=ticket_prs,
+                   needs=attention)
+
+
+def _roster() -> dict:
+    """fluffled's slim roster reply, for the held-request count."""
+    return fluffle_client.call({"op": "roster"}, timeout=3)
 
 
 class GlanceApp(App):
@@ -257,6 +288,7 @@ class GlanceApp(App):
         Binding("n", "new_ticket", "new ticket"),
         Binding("o", "open_issue", "open"),
         Binding("question_mark", "help", "help"),
+        Binding("exclamation_mark", "needs", "needs you", show=False),
         Binding("L", "show_log", "log"),
         Binding("q", "quit", "quit"),
     ]
@@ -289,6 +321,8 @@ class GlanceApp(App):
         }
         self._tree_snaps: dict[str, Snapshot] = {"trees_fast": Snapshot(), "trees_full": Snapshot()}
         self._tree_error: str | None = None
+        self._index: TicketIndex = EMPTY  # tickets linked across worktrees, sessions, containers and reviews
+        self._pr_keys_forced: frozenset[str] | None = None  # the key set the PR poll was last woken early for
         self._untracked: dict[str, int] = {}  # tree path -> untracked count from the latest full scan
         self._counts: dict[str, int] = {}
         self._selected: str | None = None  # sprint issue key
@@ -322,6 +356,14 @@ class GlanceApp(App):
         self._down: list[Stack] = []  # remembered stacks with no containers, shown as "(down)" rows
         self._save_error: str | None = None
         self._saved: tuple | None = None  # what the last successful save wrote, so an unchanged poll skips it
+        # The key bar's "needs you" badge (needs.py): the last poll, the PR seen marks (loaded on first use), what
+        # it counts now, and whether a poll has primed it (the bell never rings for what was already there).
+        self._needs_raw: needs.Raw | None = None
+        self._seen: dict[str, str] | None = None
+        self.seen_path = needs.seen_path()
+        self._needs: list[needs.Need] = []
+        self._needs_primed = False
+        self._seen_error = False
         self._git_worker = None  # the git action's worker, cancelled by a quit
         self._git_label: str | None = None  # "git <kind> <repo>", for the quit confirm
         self._zoom = ""
@@ -363,9 +405,11 @@ class GlanceApp(App):
 
     def on_descendant_focus(self) -> None:
         self.call_after_refresh(self._refresh_keybar)
+        self.call_after_refresh(self._redraw_links)  # the markers follow the focused panel's selection
 
     def on_descendant_blur(self) -> None:
         self.call_after_refresh(self._refresh_keybar)
+        self.call_after_refresh(self._redraw_links)
 
     def _refresh_keybar(self) -> None:
         """Show the focused pane's keys. Focus is read from the base screen, which keeps it while a modal (git
@@ -386,6 +430,9 @@ class GlanceApp(App):
             flag = (self._swimlane_flags() or {}).get(self._selected)
             if flag is not None:
                 status = f"{self._selected}: {render.clean(flag.reason)}"
+        badge = needs.badge_text(self._needs)
+        if badge:
+            status = f"{status} · {badge}" if status else badge
         self.query_one("#keybar", Static).update(keybar.keybar_text(name, hints, self.size.width, status))
 
     async def on_mount(self) -> None:
@@ -414,7 +461,7 @@ class GlanceApp(App):
             if self.sources.branches:
                 self._add("branches", self.sources.branches, r.worktrees_full)
             if self._swimlanes_on():
-                self._add("ticket_prs", lambda: self.sources.ticket_prs.fetch(self._swimlane_keys()), r.reviews,
+                self._add("ticket_prs", lambda: self.sources.ticket_prs.fetch(self._ticket_pr_keys()), r.reviews,
                           backoff=True, manual_cooldown=BITBUCKET_COOLDOWN)
         if self._reviews_on():
             self._add("reviews", self.sources.reviews.fetch, r.reviews, backoff=True,
@@ -422,6 +469,8 @@ class GlanceApp(App):
         if self._available_on():
             self._add("available", self.sources.available.fetch, r.available, backoff=True,
                       manual_cooldown=JIRA_COOLDOWN)
+        if self.sources.needs:
+            self._add("needs", self.sources.needs, r.sessions)
         for name in self.PANELS:
             self.panel(name).redraw()
         self._tick()
@@ -459,8 +508,14 @@ class GlanceApp(App):
             self._live.discard(name)
 
     def _on_snapshot(self, name: str, snap: Snapshot) -> None:
+        if name == "needs":
+            if snap.data is not None:
+                self._needs_raw = snap.data
+            self._update_needs()
+            return
         if name in self._tree_snaps:
             self._tree_snaps[name] = snap
+            self._rebuild_index()
             self._tree_error = snap.error
             if name == "trees_full" and snap.data is not None:
                 self._untracked = {
@@ -473,28 +528,33 @@ class GlanceApp(App):
                 self._tree_sel = keys[0] if keys else None
             self._recount()
             self.panel("worktrees").redraw()
+            if snap.data is not None:
+                self._fetch_new_pr_keys()
         elif name == "sessions":
             self._snaps[name] = snap
+            self._rebuild_index()
             keys = self._session_keys()
             if self._session_sel not in keys:
                 self._session_sel = keys[0] if keys else None
+                self.panel("sprint").redraw()  # the marked row follows the selection
             self.panel("sessions").redraw()
             self._recount()
         elif name in ("jira", "branches", "ticket_prs"):
             self._snaps[name] = snap
+            if name == "ticket_prs":
+                self._rebuild_index()
             keys = self._sprint_keys()
             if self._selected not in keys:
                 self._selected = keys[0] if keys else None
+                self._redraw_links()
             self.panel("sprint").redraw()
             self.panel("sprint").retitle(time.time())
-            if name == "jira" and self._swimlanes_on():
-                # New issues have no PR state until the PR poll covers their keys: fetch it now.
-                found = self._snaps["ticket_prs"].data
-                if found is None or not set(self._swimlane_keys()) <= found.keys:
-                    self._wake("ticket_prs", force=True)
+            if name == "jira":
+                self._fetch_new_pr_keys()
             self._refresh_keybar()
         elif name == "reviews":
             self._snaps[name] = snap
+            self._rebuild_index()
             keys = self._review_keys()
             if self._review_sel not in keys:
                 self._review_sel = keys[0] if keys else None
@@ -510,17 +570,153 @@ class GlanceApp(App):
             before = self._snaps[name].data if name == "containers" else None
             self._snaps[name] = snap
             if name == "containers":
+                self._rebuild_index()
                 if snap.error is None and snap.data is not None:
                     self._update_stacks(snap.data)
                 keys = self._ctr_keys()
                 if self._ctr_sel not in keys:
                     self._ctr_sel = keys[0] if keys else None
+                    self.panel("sprint").redraw()  # the marked row follows the selection
             if name == "containers" and _engine_recovered(before, snap.data):
                 # The list recovers within one interval; the totals and stats would lag up to theirs.
                 self._wake("container_disk", force=True)
                 self._wake("container_stats", force=True)
             self.panel("containers").redraw()
         self._tick()
+        if name in ("sessions", "reviews"):
+            self._update_needs()
+
+    def _rebuild_index(self) -> None:
+        """Re-link tickets from the latest snapshots; redraw the sessions panel if the links changed."""
+        sessions = self._snaps["sessions"].data
+        reviews = self._snaps["reviews"].data
+        lists = self._snaps["containers"].data or []
+        index = build_index(
+            self._trees().data,
+            [r.session for r in sessions.rows] if sessions else None,
+            [c for engine in lists if engine.error is None for c in engine.containers],
+            reviews.items if reviews else None,
+            self._snaps["ticket_prs"].data,
+        )
+        if index != self._index:
+            self._index = index
+            self._redraw_links()
+
+    def _reverse_link(self) -> bool:
+        """True while the sessions or containers panel is focused: its selected row, not the sprint's, is the subject."""
+        focused = self.screen_stack[0].focused
+        return focused is not None and focused in (self.panel("sessions"), self.panel("containers"))
+
+    def _linked_key(self) -> str | None:
+        """The ticket the markers follow: the focused sessions/containers panel's selected row's key, else the sprint
+        selection's."""
+        if self._reverse_link():
+            if self.screen_stack[0].focused is self.panel("sessions"):
+                return self._index.of_session.get(self._session_sel)
+            sel = self._ctr_sel
+            return self._index.of_container.get((sel[1], sel[2])) if sel and sel[0] == "ctr" else None
+        return self._selected
+
+    def _redraw_links(self) -> None:
+        """Redraw every panel that shows a link marker (after the subject or the index changed)."""
+        for name in ("sprint", "worktrees", "reviews", "sessions", "containers"):
+            self.panel(name).redraw()
+
+    def _linked(self, of_key: dict[str, tuple]) -> frozenset:
+        """What `of_key` (one of the index's key -> rows maps) links to the selected sprint ticket; the reverse direction
+        marks only the sprint row, so this is empty while sessions or containers is focused."""
+        key = None if self._reverse_link() else self._linked_key()
+        return frozenset(of_key.get(key, ())) if key else frozenset()
+
+    def _linked_sprint(self) -> frozenset[str] | None:
+        """The sprint row marked: the focused sessions/containers row's ticket. None (no marker column) unless one of
+        those panels is focused, so the sprint table shifts on a focus change only, never while navigating."""
+        if not self._reverse_link():
+            return None
+        key = self._linked_key()
+        return frozenset({key}) if key else frozenset()
+
+    def _update_needs(self) -> None:
+        """Recount what needs the operator from the latest needs poll, sessions and reviews; seed new PRs as seen."""
+        if self.sources.needs is None:
+            return
+        if self._seen is None:
+            self._seen = needs.load_seen(self.seen_path)
+        snap = self._snaps["reviews"]
+        items = snap.data.items if snap.data else []
+        if snap.data is not None:
+            complete = snap.error is None and not snap.data.repo_errors
+            self._set_seen(needs.seed(self._seen, items, prune=complete))
+        raw = self._needs_raw or needs.Raw((), {}, None)
+        sessions = self._snaps["sessions"].data
+        pairs = [(r.session.name, r.session.pid) for r in sessions.rows] if sessions else []
+        found = needs.collect(raw, pairs, items, self._seen, self.config.needs)
+        if self.config.needs.bell and self._needs_primed and len(found) > len(self._needs):
+            self.bell()
+        self._needs_primed = self._needs_primed or self._needs_raw is not None
+        if found != self._needs:
+            self._needs = found
+            self._refresh_keybar()
+
+    def _set_seen(self, seen: dict[str, str]) -> None:
+        """Keep and save new PR seen marks; one warning if the file can't be written (glance keeps them in memory)."""
+        if seen is self._seen or seen == self._seen:
+            return
+        self._seen = seen
+        try:
+            needs.save_seen(self.seen_path, seen)
+            self._seen_error = False
+        except OSError as e:
+            if not self._seen_error:
+                self.notify(f"could not save seen PRs: {e.strerror or type(e).__name__}", severity="warning",
+                            markup=False)
+            self._seen_error = True
+
+    def _mark_seen(self, item: ReviewItem) -> None:
+        """The operator opened or peeked a PR: its news is read."""
+        if self.sources.needs is None or self._seen is None:
+            return
+        self._set_seen(needs.mark(self._seen, item))
+        self._update_needs()
+
+    def action_needs(self) -> None:
+        """`!`: list what needs the operator; enter goes to it (the session's tmux window, the PR in the browser)."""
+        if not self._needs:
+            self.notify("nothing needs you", markup=False)
+            return
+        listed = list(self._needs)
+
+        def picked(index: int | None) -> None:
+            if index is not None:
+                self._go_to_need(listed[index])
+
+        self.push_screen(NeedsPicker([n.label for n in listed]), picked)
+
+    def _go_to_need(self, need: needs.Need) -> None:
+        if need.kind == "session" and need.target:
+            runner = self.sources.sessionops
+            if runner is None or not os.environ.get("TMUX"):
+                self.notify("not inside tmux: can't switch windows", markup=False)
+                return
+            self.run_worker(self._switch_window(runner, need.target), exit_on_error=False)
+        elif need.kind == "pr":
+            data = self._snaps["reviews"].data
+            item = next((i for i in (data.items if data else []) if i.url == need.target), None)
+            if item is None:
+                self.notify("pull request no longer listed", markup=False)
+                return
+            self._open_review((item.repo, item.pr_id))
+        else:
+            self.notify("decide held requests in the fluffle switchboard", markup=False)
+
+    async def _switch_window(self, runner: Runner, window_id: str) -> None:
+        try:
+            done = await runner(["tmux", "switch-client", "-t", window_id], 3)
+        except (SourceError, OSError) as e:
+            self.notify(f"tmux failed ({type(e).__name__})", severity="warning", markup=False)
+            return
+        if done.rc != 0:
+            self.notify("that window is gone", markup=False)
 
     def _trees(self) -> Snapshot:
         """The freshest worktree data of the two scans, with the latest-published error.
@@ -569,7 +765,8 @@ class GlanceApp(App):
         selected = self._selected if self.focused is self.panel("sprint") else None
         return render.sprint_body(snap.data, snap.error, width, datetime.now(timezone.utc), selected=selected,
                                   repos=self._sprint_repos(), sort=self._sorts["sprint"], by_repo=self._sprint_by_repo,
-                                  flags=self._swimlane_flags() or {}, shown=self._shown["sprint"])
+                                  flags=self._swimlane_flags() or {}, shown=self._shown["sprint"],
+                                  linked=self._linked_sprint())
 
     def _sprint_title(self, now: float) -> tuple[Text, bool]:
         if not self.config.jira:
@@ -603,6 +800,28 @@ class GlanceApp(App):
         """Every sprint issue key, sorted: what the PR poll asks Bitbucket about."""
         view: SprintView | None = self._snaps["jira"].data
         return sorted({i.key for g in view.groups for i in g.issues}) if view else []
+
+    def _ticket_pr_keys(self) -> list[str]:
+        """Sprint keys plus the key in every worktree branch (past sprints' tickets too), sorted: what the PR poll
+        asks Bitbucket about."""
+        keys = set(self._swimlane_keys())
+        for repo in self._trees().data or []:
+            for row in repo.rows:
+                key = key_in_branch(row.tree.branch)
+                if key:
+                    keys.add(key)
+        return sorted(keys)
+
+    def _fetch_new_pr_keys(self) -> None:
+        """New sprint issues and new worktree branches have no PR state until the PR poll covers their keys: fetch
+        it now, once per new set of keys (a failing poll must not be re-forced on every worktree refresh)."""
+        if not self._swimlanes_on():
+            return
+        keys = frozenset(self._ticket_pr_keys())
+        found = self._snaps["ticket_prs"].data
+        if (found is None or not keys <= found.keys) and keys != self._pr_keys_forced:
+            self._pr_keys_forced = keys
+            self._wake("ticket_prs", force=True)
 
     def _swimlane_flags(self) -> dict[str, Flag] | None:
         """Issue key -> suggested move; None when the PR state is unknown (the last PR poll failed). Before the first
@@ -684,7 +903,8 @@ class GlanceApp(App):
         self._review_row0 = (1 if snap.error else 0) + (1 if self._review_rows else 0)
         return render.reviews_body(snap.data, snap.error, width, datetime.now(timezone.utc),
                                    self.config.reviews.stale_days, selected=selected, sort=self._sorts["reviews"],
-                                   grouped=self._review_grouped, shown=self._shown["reviews"])
+                                   grouped=self._review_grouped, shown=self._shown["reviews"],
+                                   linked=self._linked(self._index.reviews))
 
     def _reviews_title(self, now: float) -> tuple[Text, bool]:
         if not self._reviews_on():
@@ -746,7 +966,8 @@ class GlanceApp(App):
         snap = self._snaps["sessions"]
         # Screen focus, not has_focus: Panel.on_focus redraws before Textual sets has_focus.
         selected = self._session_sel if self.focused is self.panel("sessions") else None
-        return render.sessions_body(snap.data, snap.error, width, time.time(), selected=selected)
+        return render.sessions_body(snap.data, snap.error, width, time.time(), selected=selected,
+                                    tickets=self._index.of_session, linked=self._linked(self._index.sessions))
 
     def _sessions_title(self, now: float) -> tuple[Text, bool]:
         snap = self._snaps["sessions"]
@@ -762,7 +983,8 @@ class GlanceApp(App):
         snap = self._trees()
         # Screen focus, not has_focus: Panel.on_focus redraws before Textual sets has_focus.
         selected = self._tree_sel if self.focused is self.panel("worktrees") else None
-        return render.worktrees_body(snap.data, self._counts, snap.error, width, selected=selected)
+        return render.worktrees_body(snap.data, self._counts, snap.error, width, selected=selected,
+                                     linked=self._linked(self._index.worktrees))
 
     def _trees_title(self, now: float) -> tuple[Text, bool]:
         snap = self._trees()
@@ -791,6 +1013,7 @@ class GlanceApp(App):
             # The base screen's focus, so the row stays highlighted under a confirm.
             selected=self._ctr_sel if self.screen_stack[0].focused is self.panel("containers") else None,
             down=self._down,
+            linked=self._linked(self._index.containers),
         )
 
     def _containers_title(self, now: float) -> tuple[Text, bool]:
@@ -892,6 +1115,8 @@ class GlanceApp(App):
         self._refresh_keybar()
         widget = self.panel(panel)
         widget.redraw()
+        if panel == "sprint":
+            self._redraw_links()
         if panel in ("reviews", "available"):
             # One body line per row, under the column header and, when there is an error, a one-line reason.
             # (Sprint's group headers break that mapping, so it keeps its v1 behaviour.) Reviews' group names are
@@ -928,6 +1153,7 @@ class GlanceApp(App):
         self._session_sel = keys[max(0, min(len(keys) - 1, at + step))]
         widget = self.panel("sessions")
         widget.redraw()
+        self.panel("sprint").redraw()
         snap = self._snaps["sessions"]
         line = render.sessions_row_line(snap.data, snap.error, self._session_sel)
         if line is not None:
@@ -1278,6 +1504,249 @@ class GlanceApp(App):
         if failures:
             self.push_screen(ErrorScreen(f"{job.kind} failed", "\n".join(failures)))
 
+    # ---- done-ticket cleanup (G on worktrees)
+
+    CLEANUP_TITLE = "clean up merged"
+    CLEANUP_GIT_CONCURRENCY = 8  # the worktrees scan's bound
+    CLEANUP_IGNORED_SHOWN = 3  # ignored paths named per worktree besides `.claude/` and `.env*`, before "+N more"
+
+    def action_cleanup(self) -> None:
+        """G on the worktrees panel: for merged tickets, remove their wt-serve containers, kill their idle sessions
+        and remove their worktrees, after a picker and one confirm. Unknown PR state or an unloaded list offers
+        nothing; ticketclean skips or blocks anything unsafe."""
+        if self.sources.git is None:
+            self.notify("git actions unavailable", markup=False)
+            return
+        if self._action_running is not None:
+            self.notify(f"busy: {self._action_running}", markup=False)
+            return
+        found = self._cleanup_inputs()
+        if isinstance(found, str):
+            self.notify(found, markup=False)
+            return
+        self._action_running = self.CLEANUP_TITLE
+        self.call_after_refresh(self._refresh_keybar)
+        self._start_action(self._cleanup_job(*found))
+
+    def _cleanup_inputs(self) -> "str | tuple[dict[str, list[tuple[str, str]]], TicketPrs, list[RepoTrees]]":
+        """(candidates, PRs, repos) for a cleanup, or why there is none. Every list a plan reads must be loaded."""
+        if not self._swimlanes_on():
+            return "needs the PR check ([sprint_flags]) on"
+        prs = self._snaps["ticket_prs"]
+        if prs.error:
+            return f"PR state unknown: {prs.error}"
+        if prs.data is None:
+            return "PR state not loaded yet"
+        trees = self._trees()
+        if trees.error:
+            return f"worktree list unknown: {trees.error}"
+        repos = trees.data
+        if repos is None:
+            return "worktrees not loaded yet"
+        sessions = self._snaps["sessions"]
+        if sessions.error:
+            return f"session list unavailable: {sessions.error}"
+        if sessions.data is None:
+            return "sessions not loaded yet"
+        if self.sources.containers and self._snaps["containers"].data is None:
+            return "containers not loaded yet"
+        cands = ticketclean.candidates(self._index, prs.data, repos)
+        if not cands:
+            return "no merged tickets with worktrees"
+        return cands, prs.data, repos
+
+    async def _cleanup_job(self, cands: dict[str, list[tuple[str, str]]], prs: TicketPrs,
+                           repos: list[RepoTrees]) -> None:
+        ran: list[bool] = []
+        try:
+            await self._guard_action(self._cleanup_steps(cands, prs, repos, ran))
+        finally:
+            if ran:
+                for name in ("trees_full", "sessions", *CONTAINER_POLLERS):
+                    self._wake(name, force=True)
+
+    async def _cleanup_statuses(self, paths: list[str]) -> dict[str, ticketclean.WorktreeStatus]:
+        sem = asyncio.Semaphore(self.CLEANUP_GIT_CONCURRENCY)
+
+        async def one(path: str) -> tuple[str, ticketclean.WorktreeStatus]:
+            async with sem:
+                return path, await gitops.worktree_status(self.sources.git, path)
+
+        return dict(await asyncio.gather(*(one(path) for path in paths)))
+
+    def _cleanup_plan(self, cands: dict[str, list[tuple[str, str]]], statuses: dict[str, ticketclean.WorktreeStatus],
+                      prs: TicketPrs, repos: list[RepoTrees]) -> list[ticketclean.TicketPlan]:
+        """ticketclean.plan over the latest sessions and containers. While either list is unknown (a poll error, or
+        an engine whose list failed), a wt-serve container or a session in a worktree could be missing from the plan,
+        so every worktree step is blocked; container and session steps stay as planned."""
+        sessions = self._snaps["sessions"].data
+        lists = self._snaps["containers"].data or []
+        plans = ticketclean.plan(
+            cands, statuses, self._index,
+            [row.session for row in sessions.rows] if sessions else [],
+            [c for engine in lists if engine.error is None for c in engine.containers],
+            prs, repos,
+        )
+        unknown = self._cleanup_unknown()
+        if unknown is None:
+            return plans
+        return [replace(plan, steps=tuple(
+            replace(step, blocked=unknown) if step.kind == "worktree" and step.blocked is None else step
+            for step in plan.steps
+        )) for plan in plans]
+
+    def _cleanup_unknown(self) -> str | None:
+        """Why the sessions or containers in a worktree can't be known right now, or None."""
+        sessions = self._snaps["sessions"]
+        if sessions.error or sessions.data is None:
+            return f"session list unknown: {sessions.error or 'not loaded'}"
+        if not self.sources.containers:
+            return None
+        containers = self._snaps["containers"]
+        if containers.error or containers.data is None:
+            return f"container list unknown ({containers.error or 'not loaded'})"
+        failed = next((engine for engine in containers.data if engine.error), None)
+        if failed is not None:
+            return f"container list unknown ({failed.engine}: {failed.error})"
+        return None
+
+    async def _cleanup_steps(self, cands: dict[str, list[tuple[str, str]]], prs: TicketPrs, repos: list[RepoTrees],
+                             ran: list[bool]) -> None:
+        statuses = await self._cleanup_statuses([path for trees in cands.values() for _, path in trees])
+        plans = self._cleanup_plan(cands, statuses, prs, repos)
+        chosen = await self.push_screen_wait(CleanupPicker(plans))
+        if chosen is None:
+            self.notify("cancelled", markup=False)
+            return
+        if not chosen:
+            self.notify("nothing ticked; nothing cleaned", markup=False)
+            return
+        if not await self._confirmed(ConfirmScreen("clean up", self._cleanup_body(chosen), enter_confirms=False)):
+            return
+        ran.append(True)
+        planned = {plan.key: plan for plan in plans}
+        outcomes: Counter[str] = Counter()
+        finished = False
+        try:
+            for ticket in chosen:
+                outcomes[await self._cleanup_ticket(ticket, planned[ticket.key], cands[ticket.key], prs, repos)] += 1
+            finished = True
+        finally:
+            # Also after an unexpected error, so the tickets already handled are reported.
+            cleaned = outcomes["cleaned"]
+            parts = [f"cleaned {cleaned} ticket{'' if cleaned == 1 else 's'}"]
+            parts += [f"{outcomes[word]} {word}" for word in ("partly cleaned", "failed", "skipped") if outcomes[word]]
+            if not finished:
+                left = len(chosen) - sum(outcomes.values())
+                parts.append(f"stopped with {left} not done")
+            self.notify(" · ".join(parts), markup=False)
+
+    def _cleanup_body(self, chosen: list[ticketclean.TicketPlan]) -> str:
+        """Exactly the ticked steps' commands per ticket, and what each worktree's removal also deletes."""
+        count = len(chosen)
+        lines = [f"clean up {count} merged ticket{'' if count == 1 else 's'}? branches are kept; nothing is forced."]
+        for ticket in chosen:
+            lines += ["", f"{ticket.key} · {ticket.pr}" if ticket.pr else ticket.key]
+            lines += [f"  {step.argv_text}" for step in ticket.steps]
+            for path, paths in ticket.ignored.items():
+                lines.append(f"  also deleted from {os.path.basename(path)}: {self._ignored_text(paths)}")
+        if not self.sources.containers and any(s.kind == "worktree" for t in chosen for s in t.steps):
+            lines += ["", "⚠ containers not checked (containers off)"]
+        return "\n".join(lines)
+
+    def _ignored_text(self, paths: tuple[str, ...]) -> str:
+        """`.claude/` and `.env*` paths first, each marked ⚠ and always named; the rest summarized."""
+        ordered = ticketclean.ordered_ignored(paths)
+        precious = [p for p in ordered if any(part == ".claude" or part.startswith(".env") for part in p.split("/"))]
+        rest = [p for p in ordered if p not in precious]
+        shown = [f"⚠ {p}" for p in precious] + rest[:self.CLEANUP_IGNORED_SHOWN]
+        more = len(rest) - self.CLEANUP_IGNORED_SHOWN
+        return ", ".join(shown) + (f" … +{more} more" if more > 0 else "")
+
+    @staticmethod
+    def _step_id(step: ticketclean.Step) -> tuple:
+        ref = step.ref
+        if step.kind == "container":
+            return step.kind, ref.engine, ref.id
+        if step.kind == "session":
+            return step.kind, ref.session_id, ref.pid
+        return step.kind, ref
+
+    async def _cleanup_ticket(self, ticket: ticketclean.TicketPlan, original: ticketclean.TicketPlan,
+                              trees: list[tuple[str, str]], prs: TicketPrs, repos: list[RepoTrees]) -> str:
+        """Re-check one ticket against fresh worktree status and the latest sessions and containers, then run its
+        steps in order. A failed step stops the ticket. Returns "cleaned"; "partly cleaned" when some steps ran but
+        not all; else "failed" (a step failed) or "skipped"."""
+        statuses = await self._cleanup_statuses([path for _, path in trees])
+        latest = self._trees()
+        if latest.error:
+            # A worktree made since the list could sit inside one of these, with a session in it.
+            self.notify(f"{ticket.key} skipped: worktree list unknown: {latest.error}", severity="warning",
+                        markup=False)
+            return "skipped"
+        fresh = self._cleanup_plan({ticket.key: trees}, statuses, prs, latest.data or repos)[0]
+        if fresh.skipped:
+            self.notify(f"{ticket.key} skipped: {fresh.skipped}", severity="warning", markup=False)
+            return "skipped"
+        now = {self._step_id(step): step for step in fresh.steps}
+        before = {self._step_id(step) for step in original.steps}
+        new = [step for step in fresh.steps if self._step_id(step) not in before]
+        done = 0
+        for at, step in enumerate(ticket.steps):
+            what = f"{STEP_WORDS[step.kind]} {step.label}"
+            current = now.get(self._step_id(step))
+            if current is None and step.kind == "session":
+                # Ended (or left the worktree) on its own since the list: nothing to kill. A different session in
+                # the worktree shows up as new below and keeps the worktree.
+                self.notify(f"{ticket.key}: {step.label} already gone from the worktree; nothing to kill",
+                            markup=False)
+                done += 1
+                continue
+            blocked = current.blocked if current is not None else None
+            if blocked is None and step.kind == "worktree" and new:
+                blocked = f"new {STEP_WORDS[new[0].kind].split()[-1]} {new[0].label} since the list"
+            if blocked:
+                self.notify(f"{ticket.key} skipped {what}: {blocked}", severity="warning", markup=False)
+                continue
+            error = await self._cleanup_step(step)
+            if error is not None:
+                kept = "; worktree kept" if any(s.kind == "worktree" for s in ticket.steps[at:]) else ""
+                self.notify(f"{ticket.key}: {what} failed: {error}{kept}", severity="warning", markup=False)
+                return "partly cleaned" if done else "failed"
+            done += 1
+        if done == len(ticket.steps):
+            return "cleaned"
+        return "partly cleaned" if done else "skipped"
+
+    async def _cleanup_step(self, step: ticketclean.Step) -> str | None:
+        """Run one cleanup step; None when it worked, else why not."""
+        if step.kind == "container":
+            rc = await self._container_op_steps("rm", step.ref)
+            if rc is None:
+                return "did not run"
+            return None if rc == 0 else f"exit {rc}"
+        if step.kind == "session":
+            session = step.ref
+            if session.kind != "interactive" or session.activity != "idle":
+                return "not an idle interactive session"  # ticketclean never plans one; never stop anything else
+            if self.sources.sessionops is None:
+                return "session actions unavailable"
+            try:
+                notice = await sessionops.kill(self.sources.sessionops, session, self.kill)
+            except sessionops.SessionOpError as e:
+                return str(e)
+            self.notify(notice, markup=False)
+            return None
+        if step.kind == "worktree":
+            main, path = step.ref
+            try:
+                await gitops.worktree_remove(self.sources.git, main, path)
+            except GitFailed as e:
+                return e.text
+            self.notify(f"removed worktree {os.path.basename(path)}", markup=False)
+            return None
+        return f"unknown step {step.kind}"
+
     # ---- reviews write actions (e / A / C)
 
     REVIEW_WRITE_KEYS = {"reviewers": "e", prwrites.APPROVE: "A", prwrites.REQUEST_CHANGES: "C"}
@@ -1287,12 +1756,12 @@ class GlanceApp(App):
         return next((i for i in (data.items if data else []) if (i.repo, i.pr_id) == self._review_sel), None)
 
     def _review_write_keys_off(self) -> set[str]:
-        """The write keys that don't apply to the selected reviews row: e only on your own PRs, A and C only on
-        others'. All three are off with nothing selected."""
+        """The write keys that don't apply to the selected reviews row: e on every row, A and C only on others' PRs.
+        All three are off with nothing selected."""
         item = self._selected_review()
         if item is None:
             return set(self.REVIEW_WRITE_KEYS.values())
-        return {"A", "C"} if item.authored else {"e"}
+        return {"A", "C"} if item.authored else set()
 
     def action_review_write(self, kind: str) -> None:
         """e / A / C on the reviews panel. Each reads the PR fresh, checks, confirms (y only), then writes."""
@@ -1306,9 +1775,6 @@ class GlanceApp(App):
         item = self._selected_review()
         if item is None:
             self.notify("select a pull request first", markup=False)
-            return
-        if kind == "reviewers" and not item.authored:
-            self.notify("reviewers can only be edited on your own PRs", markup=False)
             return
         if kind != "reviewers" and item.authored:
             self.notify("that's your own PR: only reviewers approve or request changes", markup=False)
@@ -1352,7 +1818,7 @@ class GlanceApp(App):
         self._wake("reviews", force=True)
 
     async def _edit_reviewers(self, item: ReviewItem, client: BitbucketClient, pr: dict, me: str, where: str) -> None:
-        refusal = prwrites.reviewers_refusal(pr, me)
+        refusal = prwrites.reviewers_refusal(pr)
         if refusal is None and not (isinstance(pr.get("title"), str) and isinstance(pr.get("description"), str)):
             # Both go back unchanged in the PUT; without them a write could blank one.
             refusal = "couldn't read the PR's title and description; reviewers not changed"
@@ -1379,11 +1845,36 @@ class GlanceApp(App):
         if [p.uuid for p in after] == [p.uuid for p in current]:
             self.notify("reviewers unchanged", markup=False)
             return
-        body = f"{where}\n\nbefore: {prwrites.names(current)}\nafter:  {prwrites.names(after)}"
-        if not await self._confirmed(ConfirmScreen("edit reviewers", body, enter_confirms=False)):
+        mine = prwrites.author(pr) == me
+        pr_author = prwrites.person(pr.get("author"))
+        author_name = render.clean(pr_author.name) if pr_author else "?"
+        added, removed = prwrites.reviewer_diff(current, after)
+        lines = [where]
+        if not mine:
+            lines.append(f"author: {author_name}")
+        lines.append("")
+        if added:
+            lines.append(f"add:    {prwrites.names(added)}")
+        if removed:
+            lines.append(f"remove: {prwrites.names(removed)}")
+        lines += ["", f"before: {prwrites.names(current)}", f"after:  {prwrites.names(after)}"]
+        title = "edit reviewers" if mine else f"edit reviewers on {author_name}'s PR"
+        if not await self._confirmed(ConfirmScreen(title, "\n".join(lines), enter_confirms=False)):
             return
-        await client.set_reviewers(item.repo, item.pr_id, title=pr["title"], description=pr["description"],
-                                   reviewers=[p.uuid for p in after])
+        # The PUT sends the title and description back: if anything it depends on moved while the picker and the
+        # confirm were open (the author editing their PR, someone else changing reviewers), send nothing.
+        fresh = await client.pull_request(item.repo, item.pr_id)
+        if prwrites.edit_snapshot(fresh) != prwrites.edit_snapshot(pr):
+            self.notify(REVIEWERS_RACED, severity="warning", markup=False)
+            return
+        try:
+            await client.set_reviewers(item.repo, item.pr_id, title=pr["title"], description=pr["description"],
+                                       reviewers=[p.uuid for p in after])
+        except BitbucketError as e:
+            if e.status != 403 or mine:
+                raise
+            self.push_screen(ErrorScreen("bitbucket refused", f"{e}\n\n{REVIEWERS_NEED_WRITE}"))
+            return
         self.notify(f"reviewers updated on {item.repo}#{item.pr_id}", markup=False)
 
     async def _review_verdict(self, kind: str, item: ReviewItem, client: BitbucketClient, pr: dict, me: str,
@@ -1475,6 +1966,7 @@ class GlanceApp(App):
         self._ctr_sel = keys[max(0, min(len(keys) - 1, at + step))]
         widget = self.panel("containers")
         widget.redraw()
+        self.panel("sprint").redraw()
         disk = self._snaps["container_disk"].data
         line = render.containers_row_line(
             self._snaps["containers"].data,
@@ -1492,7 +1984,8 @@ class GlanceApp(App):
             self._scroll_into_view(widget, 0 if self._ctr_sel == keys[0] else line)
 
     def action_container(self, kind: str) -> None:
-        """D/U/b/B/x on the containers panel: compose down, up -d, build, build --no-cache, or prune."""
+        """D/U/b/B/x on the containers panel: compose down, up -d, build, build --no-cache, or prune. On a container
+        outside any compose stack D/U/S/X stop, start, restart or remove it instead."""
         if self.sources.engine_run is None or self.sources.engine_stream is None:
             self.notify("container actions unavailable", markup=False)
             return
@@ -1508,6 +2001,12 @@ class GlanceApp(App):
             self.notify("select a stack or container first", markup=False)
             return
         row, down = found
+        if isinstance(row, EngineContainer) and not row.project:
+            self._standalone_action(kind, row)
+            return
+        if kind in STANDALONE_ONLY:
+            self.notify(STANDALONE_ONLY_TEXT, severity="information", markup=False)
+            return
         try:
             cmd = dockerops.compose_command(kind, row, down=down)
         except dockerops.OpError as e:
@@ -1520,6 +2019,145 @@ class GlanceApp(App):
             return
         self._action_running = cmd.title
         self._start_action(self._compose_job(kind, row, cmd))
+
+    def _standalone_action(self, kind: str, row: EngineContainer) -> None:
+        """D/U/S/X on a container outside any compose stack: stop, start, restart, or remove (after a confirm)."""
+        op = STANDALONE_KINDS.get(kind)
+        if op is None:
+            self.notify(NO_BUILD_TEXT, severity="information", markup=False)
+            return
+        try:
+            cmd = dockerops.container_command(op, row)
+        except dockerops.OpError as e:
+            self.notify(e.text, severity="warning", markup=False)
+            return
+        self._action_running = cmd.title
+        self._start_action(self._standalone_job(op, row, cmd))
+
+    async def _standalone_job(self, op: str, row: EngineContainer, cmd: dockerops.Command) -> None:
+        await self._guard_action(self._standalone_steps(op, row, cmd))
+
+    async def _standalone_steps(self, op: str, row: EngineContainer, cmd: dockerops.Command) -> None:
+        if op == "rm" and not await self._confirmed(
+            ConfirmScreen("remove", self._rm_body(row, cmd), enter_confirms=False),
+        ):
+            return
+        await self._run_container_cmd(op, row, cmd)
+
+    async def _run_container_cmd(self, op: str, row: EngineContainer, cmd: dockerops.Command) -> int:
+        async def go(log: ActionLog, streamer: Streamer) -> int:
+            return await streamer(cmd.argv, log.append, env=cmd.env, cwd=cmd.cwd)
+
+        return await self._run_logged(cmd.title, go, f"{row.name} {STANDALONE_DONE[op]}")
+
+    async def run_container_op(self, op: str, row: EngineContainer) -> int | None:
+        """start, stop, restart or rm on a container outside any compose stack, with no confirm: the entry point for
+        callers other than the panel keys (done-ticket cleanup shows its own confirm first). It holds the action busy
+        slot, streams into the action log and notifies like a key would. Returns the exit code, or None when it did
+        not run: container actions unavailable, another action running, or the command refused (a notice says
+        which). A compose container is refused (dockerops.COMPOSE_ROW)."""
+        if self._action_running is not None:
+            self.notify(f"busy: {self._action_running}", markup=False)
+            return None
+        self._action_running = f"{op} {row.name}"
+        self.call_after_refresh(self._refresh_keybar)
+        try:
+            return await self._container_op_steps(op, row)
+        finally:
+            self._action_running = None
+            self.call_after_refresh(self._refresh_keybar)
+
+    async def _container_op_steps(self, op: str, row: EngineContainer) -> int | None:
+        """run_container_op without the busy check or slot, for a job that already holds the slot across several
+        steps (done-ticket cleanup). Same returns and notices otherwise."""
+        if self.sources.engine_run is None or self.sources.engine_stream is None:
+            self.notify("container actions unavailable", markup=False)
+            return None
+        try:
+            cmd = dockerops.container_command(op, row)
+        except dockerops.OpError as e:
+            self.notify(e.text, severity="warning", markup=False)
+            return None
+        return await self._run_container_cmd(op, row, cmd)
+
+    @staticmethod
+    def _rm_body(row: EngineContainer, cmd: dockerops.Command) -> str:
+        """The remove confirm: what goes, that volumes stay, the worktree a wt-serve container serves, the command."""
+        lines = [f"remove {row.name}? the container is deleted.", "volumes are kept."]
+        if cmd.argv[0] == "wt-serve":
+            lines.append(f"served by wt-serve: {row.wt_worktree} (its placeholder stubs and state go too)")
+        return "\n".join([*lines, "", shlex.join(cmd.argv)])
+
+    def action_container_look(self, kind: str) -> None:
+        """l / e / o on the containers panel: the selected container's logs, a shell in it, or the URL it serves.
+        Compose or not, since all three go by container id."""
+        found = self.selected_container_row()
+        if found is None or not isinstance(found[0], EngineContainer):
+            self.notify("select a container first", markup=False)
+            return
+        c = found[0]
+        if kind == "logs":
+            self._container_logs(c)
+        elif kind == "shell":
+            self._container_shell(c)
+        else:
+            self._container_open(c)
+
+    def _container_logs(self, c: EngineContainer) -> None:
+        runner = self.sources.engine_run
+        if runner is None:
+            self.notify("container actions unavailable", markup=False)
+            return
+        argv = containerpeek.logs_argv(c)
+
+        async def fetch():
+            done = await runner(argv, LOGS_TIMEOUT)
+            if done.rc != 0:
+                last = done.stderr.strip().splitlines()[-1:] or [f"exit {done.rc}"]
+                raise SourceError(f"{c.engine} logs failed: {render.clean(last[0])}")
+            lines = containerpeek.merge_logs(done.stdout, done.stderr)
+            body = Text("\n".join(lines)) if lines else Text("(no output)", style="dim")
+            return None, (lambda width: body)
+
+        self.push_screen(LogsScreen(f"logs · {c.name}", fetch))
+
+    def _container_shell(self, c: EngineContainer) -> None:
+        runner = self.sources.sessionops
+        own_pane = os.environ.get("TMUX_PANE")
+        if not os.environ.get("TMUX") or not own_pane:
+            self.notify("not inside tmux: can't open a shell pane", markup=False)
+            return
+        if runner is None:
+            self.notify("shell unavailable", markup=False)
+            return
+        if c.state != "running":
+            self.notify(f"{c.name} is not running", markup=False)
+            return
+        argv = containerpeek.shell_window_argv(c, own_pane, os.path.expanduser("~"))
+        self.run_worker(self._shell_job(runner, argv, c.name), group="shell", exit_on_error=False)
+
+    async def _shell_job(self, runner: Runner, argv: list[str], name: str) -> None:
+        try:
+            done = await runner(argv, SHELL_TIMEOUT)
+        except (SourceError, OSError) as e:
+            self.notify(f"shell: tmux failed ({type(e).__name__})", severity="warning", markup=False)
+            return
+        if done.rc != 0:
+            self.notify(f"shell: tmux exited {done.rc}", severity="warning", markup=False)
+            return
+        self.notify(f"shell in {name}", markup=False)
+
+    def _container_open(self, c: EngineContainer) -> None:
+        url = containerpeek.url_of(c)
+        if url is None:
+            self.notify(f"{c.name} publishes no port", markup=False)
+            return
+        candidates = openers()
+        opener = next((path for name in candidates if (path := shutil.which(name))), None)
+        if opener is None:
+            self.notify(f"no browser opener found ({', '.join(candidates)})", severity="warning", markup=False)
+            return
+        self.run_worker(self._open([opener, url]), exit_on_error=False)
 
     def _start_action(self, coro) -> None:
         self._action_worker = self.run_worker(coro, group="action", exit_on_error=False)
@@ -1592,6 +2230,7 @@ class GlanceApp(App):
         keys = self._ctr_keys()
         if self._ctr_sel not in keys:
             self._ctr_sel = keys[0] if keys else None
+            self.panel("sprint").redraw()  # the marked row follows the selection
         self.panel("containers").redraw()
         self.notify(f"forgot {stack.project}", markup=False)
 
@@ -1686,8 +2325,9 @@ class GlanceApp(App):
             lines.append(f"build cache  {render.bytes_text(plan.cache_bytes)}")
         return None if empty else "\n".join(lines)
 
-    async def _run_logged(self, title: str, go, success: str) -> None:
-        """Stream one action into a fresh ActionLog; notify the outcome, then wake the container pollers."""
+    async def _run_logged(self, title: str, go, success: str) -> int:
+        """Stream one action into a fresh ActionLog; notify the outcome, then wake the container pollers. Returns
+        the exit code."""
         log = ActionLog(title)
         self._action_log = log
         log.add_listener(lambda line: self._refresh_keybar() if line is None else None)
@@ -1718,6 +2358,7 @@ class GlanceApp(App):
             else:
                 log.finish("failed", rc)
                 self.notify(f"{title} failed, L for log", severity="warning", markup=False)
+            return rc
         except asyncio.CancelledError:
             log.finish("cancelled")
             self.notify(f"{title} cancelled", markup=False)
@@ -1822,6 +2463,7 @@ class GlanceApp(App):
                 self.notify(f"no browser opener found ({', '.join(candidates)})", severity="warning", markup=False)
                 return
             argv = [opener, url]
+        self._mark_seen(item)
         self.run_worker(self._open_pr(argv), exit_on_error=False)
 
     async def _open_pr(self, argv: list[str]) -> None:
@@ -1902,6 +2544,7 @@ class GlanceApp(App):
             comments, tasks = await client.pr_thread(repo, pr_id)
             return None, (lambda width: prthread.render(comments, tasks, width))
 
+        self._mark_seen(item)
         self.push_screen(PeekScreen(f"{repo} #{pr_id} · {item.title}", fetch))
 
     def action_open_issue(self) -> None:

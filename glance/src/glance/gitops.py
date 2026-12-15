@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from glance.run import Completed
 from glance.snapshot import SourceError
 from glance.sources.worktrees import RepoTrees, parse_worktree_list
+from glance.ticketclean import WorktreeStatus, parse_status
 
 NETWORK_TIMEOUT = 60.0
 LOCAL_TIMEOUT = 10.0
@@ -302,3 +303,21 @@ async def clean(runner: GitRunner, repo: str, branches: list[GoneBranch]) -> lis
         except GitFailed as e:
             failures.append(f"{branch.name}: {e.text}")
     return failures
+
+
+async def worktree_status(runner: GitRunner, path: str) -> WorktreeStatus:
+    """Changed, untracked and ignored entries of a worktree. Never raises: a failure lands in `error`."""
+    try:
+        done = await git(runner, path, "status", "--porcelain", "--ignored", "--untracked-files=normal")
+    except GitFailed as e:
+        return WorktreeStatus(0, 0, (), error=_last_line(e.text))
+    return parse_status(done.stdout)
+
+
+async def worktree_remove(runner: GitRunner, main: str, path: str) -> str:
+    """Remove a worktree. Never forced: git refuses a dirty or locked one and that refusal is the safety net."""
+    try:
+        done = await git(runner, main, "worktree", "remove", "--", path, slow=True, mutates=True)
+    except GitFailed as e:
+        raise GitFailed(_last_line(e.text), e.rc) from e
+    return _last_line(done.stderr) or _last_line(done.stdout)

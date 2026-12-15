@@ -8,6 +8,7 @@ from glance.gitops import BranchChoice, GitFailed, PushPlan
 from glance.run import Completed
 from glance.snapshot import SourceError
 from glance.sources.worktrees import RepoTrees, TreeRow, Worktree
+from glance.ticketclean import WorktreeStatus
 
 PATH = "/repos/shop"
 
@@ -656,3 +657,58 @@ async def test_dirty_files_unicode_line_separator_stays_in_path():
     fake = FakeGit({("status", "--porcelain=v2", "-uno"): ok(f"{line}\n")})
     assert await gitops.dirty_files(fake, PATH) == ["dir/a\u2028b.txt"]
     assert_safe(fake)
+
+
+# --- worktree_status / worktree_remove ---
+
+WT = "/Users/example/trees/DEMO-1"
+MAIN = "/Users/example/repos/shop"
+STATUS_ARGS = ("status", "--porcelain", "--ignored", "--untracked-files=normal")
+
+
+async def test_worktree_status_argv_and_parse():
+    fake = FakeGit({STATUS_ARGS: ok(" M a.py\n?? b.txt\n!! node_modules/\n")}, path=WT)
+    status = await gitops.worktree_status(fake, WT)
+    assert fake.calls[0][0] == ["git", "-C", WT, *STATUS_ARGS]
+    assert (status.changed, status.untracked, status.ignored, status.error) == (1, 1, ("node_modules/",), None)
+    assert_safe(fake)
+
+
+async def test_worktree_status_failure_is_captured_not_raised():
+    fake = FakeGit({STATUS_ARGS: fail(stderr="fatal: not a git repository\nfatal: last line\n", rc=128)}, path=WT)
+    assert await gitops.worktree_status(fake, WT) == WorktreeStatus(0, 0, (), error="fatal: last line")
+
+
+async def test_worktree_status_timeout_is_captured():
+    fake = FakeGit({STATUS_ARGS: SourceError("git timed out")}, path=WT)
+    status = await gitops.worktree_status(fake, WT)
+    assert status == WorktreeStatus(0, 0, (), error="git timed out")
+
+
+async def test_worktree_remove_argv_and_never_forces():
+    fake = FakeGit({("worktree", "remove", "--", WT): ok()}, path=MAIN)
+    await gitops.worktree_remove(fake, MAIN, WT)
+    argv, timeout, _ = fake.calls[0]
+    assert argv == ["git", "-C", MAIN, "worktree", "remove", "--", WT]
+    assert timeout == 60.0
+    assert_safe(fake)
+
+
+async def test_worktree_remove_never_forces():
+    source = inspect.getsource(gitops.worktree_remove)
+    assert "--force" not in source and '"-f"' not in source
+
+
+async def test_worktree_remove_failure_raises_with_last_line():
+    stderr = "error: x\nfatal: contains modified files\n"
+    fake = FakeGit({("worktree", "remove", "--", WT): fail(stderr=stderr, rc=128)}, path=MAIN)
+    with pytest.raises(GitFailed) as e:
+        await gitops.worktree_remove(fake, MAIN, WT)
+    assert e.value.text == "fatal: contains modified files" and e.value.rc == 128
+
+
+async def test_worktree_remove_timeout_says_mid_operation():
+    fake = FakeGit({("worktree", "remove", "--", WT): SourceError("git timed out")}, path=MAIN)
+    with pytest.raises(GitFailed) as e:
+        await gitops.worktree_remove(fake, MAIN, WT)
+    assert e.value.text == MID_OPERATION

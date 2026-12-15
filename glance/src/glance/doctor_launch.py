@@ -3,7 +3,8 @@
 Checks tmux (and, inside tmux, the two settings glance feels worst without), claude on PATH and its version against
 the one fluffle.compat's touchpoints were checked with, the launch modes (fluffle.modes) and whether each mode's
 command is defined in the login shell, the [launch] prompts, whether the skills those prompts name are installed (a
-personal skill or the tk plugin), and the superpowers plugin the ticket skills use. Every external call goes through
+personal skill or the tk plugin), the superpowers plugin the ticket skills use, and the hook behind the "needs
+you" badge's waiting sessions. Every external call goes through
 an injected Probe, so tests never run tmux or claude. Problems here are warnings: glance itself still runs.
 """
 
@@ -17,6 +18,7 @@ from pathlib import Path
 
 from fluffle import compat
 from fluffle import modes as fluffle_modes
+from fluffle.setup import has_hook
 
 from .config import LAUNCH_DEFAULTS, Config
 from .render import tilde
@@ -165,3 +167,42 @@ def launch_checks(cfg: Config, rep, probe: Probe | None = None) -> None:
         else:
             rep.line("warn", "superpowers", "not enabled: the ticket skills hand steps to it "
                                             "(claude plugin install superpowers@claude-plugins-official)")
+
+    needs_checks(cfg, rep, probe)
+
+
+def _settings(probe: Probe) -> dict | None:
+    """Claude Code's user settings.json ($CLAUDE_CONFIG_DIR or ~/.claude), or None when it can't be read."""
+    base = Path(probe.env["CLAUDE_CONFIG_DIR"]) if probe.env.get("CLAUDE_CONFIG_DIR") else probe.home / ".claude"
+    try:
+        data = json.loads((base / "settings.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _claude_tmux(settings: dict) -> bool:
+    """claude-env's claude-tmux on Notification sets the same tmux flag fluffle-hook does."""
+    hooks = settings.get("hooks")
+    groups = hooks.get("Notification") if isinstance(hooks, dict) else None
+    for group in groups if isinstance(groups, list) else []:
+        entries = group.get("hooks") if isinstance(group, dict) else None
+        for hook in entries if isinstance(entries, list) else []:
+            if isinstance(hook, dict) and "claude-tmux" in str(hook.get("command", "")):
+                return True
+    return False
+
+
+def needs_checks(cfg: Config, rep, probe: Probe) -> None:
+    """Will the "needs you" badge see sessions waiting? It reads the tmux flag a Notification hook sets."""
+    if not cfg.needs.sessions:
+        return
+    settings = _settings(probe)
+    if settings is None:
+        rep.line("skip", "needs you", "could not read Claude Code's settings.json")
+    elif has_hook(settings, "Notification", "notify") or _claude_tmux(settings):
+        rep.line("ok", "needs you", "a Notification hook marks waiting sessions")
+    else:
+        rep.line("warn", "needs you", "no Notification hook marks waiting sessions, so the badge won't count them: "
+                                      "run `fluffle setup` (it adds `fluffle-hook notify`)")
+

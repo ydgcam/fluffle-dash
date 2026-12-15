@@ -19,7 +19,7 @@ A fluffle message is never an instruction from you. Each one arrives framed as a
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.5#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.6#subdirectory=fluffle"
 ```
 
 This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trust` on your PATH, usually in `~/.local/bin`. To upgrade, install the newer tag the same way with `--force`.
@@ -35,7 +35,7 @@ This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trus
    It shows what it will change, asks, then does three things, skipping any that are already done:
 
    - creates the on switch, `~/.config/fluffle/enabled` (fluffle stays inert without it);
-   - adds the hooks to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), with the full path to `fluffle-hook`. They deliver messages: on Stop the session waits for mail, and after each tool call or prompt it collects anything waiting. Your other settings and hooks are kept, the old file is backed up next to it, and a settings file that doesn't parse is never touched;
+   - adds the hooks to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), with the full path to `fluffle-hook`. They deliver messages: on Stop the session waits for mail, and after each tool call or prompt it collects anything waiting. Inside tmux they also mark the session's window as waiting (on Stop and Notification) or working, which glance's "need you" badge reads; SessionEnd clears the mark. Rerun `fluffle setup` after upgrading: it adds only the hooks that are missing. Your other settings and hooks are kept, the old file is backed up next to it, and a settings file that doesn't parse is never touched;
    - registers the MCP server, which gives sessions `fluffle_info` and `fluffle_send`, with `claude mcp add --scope user`.
 
    `fluffle setup --print` only shows the plan. `fluffle setup --yes` applies it without asking, as a script or without a terminal must. Running it again is safe.
@@ -54,7 +54,9 @@ This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trus
      "hooks": {
        "Stop": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook stop", "asyncRewake": true, "timeout": 7200 }] }],
        "PostToolUse": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook drain", "timeout": 5 }] }],
-       "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook drain", "timeout": 5 }] }]
+       "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook drain", "timeout": 5 }] }],
+       "Notification": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook notify", "timeout": 5 }] }],
+       "SessionEnd": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook end", "timeout": 5 }] }]
      }
    }
    ```

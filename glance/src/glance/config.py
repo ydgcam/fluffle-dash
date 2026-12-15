@@ -67,6 +67,16 @@ class ContainersConfig:
 
 
 @dataclass(frozen=True)
+class NeedsConfig:
+    """The key bar's "needs you" badge: which signals count, and whether a rise rings the terminal bell."""
+
+    sessions: bool = True
+    fluffle: bool = True
+    prs: bool = True
+    bell: bool = False
+
+
+@dataclass(frozen=True)
 class JiraConfig:
     api_base: str
     browse_base: str
@@ -146,6 +156,7 @@ class Config:
     sprint_flags: SprintFlagsConfig | None = None  # None: the swimlane check is off
     project_repos: dict[str, str] = field(default_factory=dict)  # Jira project key -> repo name, for grouping
     launch: LaunchConfig = LaunchConfig()
+    needs: NeedsConfig = NeedsConfig()
 
     @property
     def podman_enabled(self) -> bool:
@@ -178,6 +189,7 @@ _SECTIONS = {
     "sprint_flags": {"enabled", *(f.name for f in fields(SprintFlagsConfig))},
     "project_repos": None,  # any key: each is a Jira project key
     "launch": set(LAUNCH_DEFAULTS),
+    "needs": {f.name for f in fields(NeedsConfig)},
 }
 _CREATE_KEYS = {"default_project", "default_type"}
 
@@ -445,7 +457,14 @@ def load(path: Path | None = None) -> Config:
     launch = _load_launch(data, warnings)
 
     return Config(refresh, roots, exclude, jira, warnings, path, True, reviews, containers, sprint_flags,
-                  project_repos, launch)
+                  project_repos, launch, _load_needs(data, warnings))
+
+
+def _load_needs(data: dict, warnings: list[str]) -> NeedsConfig:
+    """[needs]: which signals the key bar's "needs you" badge counts, and the bell."""
+    table = _table(data, "needs", warnings)
+    _warn_unknown("needs", table, _SECTIONS["needs"], warnings)
+    return NeedsConfig(**{k: _boolean("needs", k, v) for k, v in table.items() if k in _SECTIONS["needs"]})
 
 
 def _load_launch(data: dict, warnings: list[str]) -> LaunchConfig:

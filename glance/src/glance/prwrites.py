@@ -61,10 +61,9 @@ def review_refusal(pr: dict, me: str) -> str | None:
     return None
 
 
-def reviewers_refusal(pr: dict, me: str) -> str | None:
-    """Why `me` can't edit this PR's reviewers; None when it's allowed."""
-    if author(pr) != me:
-        return "reviewers can only be edited on your own PRs"
+def reviewers_refusal(pr: dict) -> str | None:
+    """Why this PR's reviewers can't be edited; None when it's allowed. Any open PR qualifies, whoever wrote it:
+    Bitbucket itself refuses a user without write access to the repository."""
     if pr.get("state") not in (None, "OPEN"):
         return f"the PR is {str(pr.get('state')).lower()}"
     return None
@@ -117,6 +116,19 @@ def new_reviewers(current: list[Person], chosen: set[str], offered: list[Person]
     have = {p.uuid for p in kept}
     added = [p for p in offered if p.uuid in chosen and p.uuid not in have]
     return kept + added
+
+
+def reviewer_diff(before: list[Person], after: list[Person]) -> tuple[list[Person], list[Person]]:
+    """(added, removed): who is in `after` but not `before`, in `after`'s order, and who left, in `before`'s order."""
+    was = {p.uuid for p in before}
+    now = {p.uuid for p in after}
+    return [p for p in after if p.uuid not in was], [p for p in before if p.uuid not in now]
+
+
+def edit_snapshot(pr: dict) -> tuple:
+    """What a reviewers write depends on: the title and description it sends back, the reviewers it replaces and the
+    state. A later read that differs means the PR changed since the picker opened."""
+    return pr.get("title"), pr.get("description"), tuple(p.uuid for p in reviewers(pr)), pr.get("state")
 
 
 def names(people: list[Person]) -> str:

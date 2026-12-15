@@ -7,6 +7,9 @@ working dir as cwd, so its `.env` is found. Down is the exception: docker compos
 take a project (or one service of it) down by name, with no compose file; podman-compose needs its file. No
 compose argv prunes anything or touches a volume.
 
+A container outside any compose stack gets `container_command`: start, stop, restart or rm -f on its id (wt-serve's
+containers are removed through `wt-serve down`). It never removes a volume either.
+
 Prune: `plan_prune` lists exactly what a prune at level 1, 2 or 3 would remove, from the engine's own listings, and
 `prune_steps` deletes exactly those ids and names. Nothing here runs `prune -a`, `--volumes` or `volume prune`.
 """
@@ -144,6 +147,34 @@ def _down_by_label(engine: str, project: str, services: list[str], title: str) -
         if engine == "podman":
             env["PODMAN_COMPOSE_PROVIDER"] = "docker-compose"
     return Command([engine, "compose", "-p", project, "down", *services], "/", env, title)
+
+
+# --- a container outside any compose stack --------------------------------------------------------------------
+
+CONTAINER_KINDS = ("start", "stop", "restart", "rm")
+COMPOSE_ROW = "use compose actions for a compose container"
+NO_ID = "container has no id"
+
+
+def container_command(kind: str, c: Container) -> Command:
+    """The command for `kind` (start, stop, restart, rm) on one container that belongs to no compose project.
+
+    rm is `rm -f` without -v, so its volumes survive. A container that wt-serve serves is removed through
+    `wt-serve down`, which also clears the stubs and state dir it made; start, stop and restart stay plain, since
+    `wt-serve up` re-derives the container's name from the worktree and would make a second one for a container
+    that was served with --slug. wt-serve only drives docker, so its labels on a podman container change nothing.
+    """
+    if kind not in CONTAINER_KINDS:
+        raise ValueError(f"unknown container action: {kind}")
+    if c.project:
+        raise OpError(COMPOSE_ROW)
+    if not c.id:
+        raise OpError(NO_ID)
+    title = f"{kind} {c.name}"
+    if kind == "rm" and c.engine == "docker" and c.wt_service and c.wt_worktree:
+        return Command(["wt-serve", "down", c.wt_service, c.wt_worktree], None, None, title)
+    sub = ["rm", "-f"] if kind == "rm" else [kind]
+    return Command([c.engine, *sub, "--", c.id], None, None, title)
 
 
 # --- prune ----------------------------------------------------------------------------------------------------

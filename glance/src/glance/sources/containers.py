@@ -21,6 +21,10 @@ ENV_FILE_LABEL = "com.docker.compose.project.environment_file"
 # equivalent: its run containers carry the service's labels unchanged.
 ONEOFF_LABEL = "com.docker.compose.oneoff"
 # podman-compose (1.6.0) sets both on every container it creates; docker compose sets neither.
+# wt-serve (tk's worktree server) runs plain `docker run` containers with these labels and blanks the compose ones.
+WT_SERVICE_LABEL = "wt-serve.service"
+WT_WORKTREE_LABEL = "wt-serve.worktree"
+WT_HOST_LABEL = "wt-serve.host"
 PODMAN_COMPOSE_LABELS = ("io.podman.compose.project", "io.podman.compose.version")
 ENGINES = ("podman", "docker")
 PODMAN_PS = ["podman", "ps", "-a", "--format", "json"]
@@ -80,6 +84,9 @@ class Container:
     env_file: str | None = None
     provider: str = "compose"  # or "podman-compose": the tool that created the container
     oneoff: bool = False  # a `compose run` container: listed under its stack, never counted in its state
+    wt_service: str | None = None  # a container served by wt-serve: its service conf name and worktree path
+    wt_worktree: str | None = None
+    wt_host: str | None = None  # the hostname wt-serve serves it at, when it set one
 
 
 @dataclass(frozen=True)
@@ -151,10 +158,19 @@ def _label(labels: dict[str, str], key: str) -> str | None:
     return value or None
 
 
+def _wt_fields(labels: dict[str, str]) -> dict:
+    """wt_service, wt_worktree and wt_host from wt-serve's labels; all None unless service and worktree are set."""
+    service, worktree = _label(labels, WT_SERVICE_LABEL), _label(labels, WT_WORKTREE_LABEL)
+    if service is None or worktree is None:
+        return {"wt_service": None, "wt_worktree": None, "wt_host": None}
+    return {"wt_service": service, "wt_worktree": worktree, "wt_host": _label(labels, WT_HOST_LABEL)}
+
+
 def _compose_fields(labels: dict[str, str]) -> dict:
-    """The Container fields read from compose labels (project excepted)."""
+    """The Container fields read from compose labels (project excepted), plus wt-serve's."""
     files = labels.get(CONFIG_FILES_LABEL, "").split(",")
     return {
+        **_wt_fields(labels),
         "service": _label(labels, SERVICE_LABEL),
         "working_dir": _label(labels, WORKING_DIR_LABEL),
         "config_files": tuple(f.strip() for f in files if f.strip()),

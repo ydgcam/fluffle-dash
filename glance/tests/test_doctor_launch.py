@@ -1,4 +1,5 @@
 """glance doctor's launch section, with a fake Probe: no tmux, claude or real modes file is ever touched."""
+import dataclasses
 import io
 import json
 import subprocess
@@ -176,3 +177,48 @@ def test_no_version_line_without_claude(tmp_path):
     p, run = probe(tmp_path, tools=("tmux",))
     assert not any("claude version" in x for x in lines(cfg(), p))
     assert ["claude", "--version"] not in run.calls
+
+
+# ---- the "needs you" hook
+
+
+def settings_file(home, hooks) -> None:
+    (home / ".claude").mkdir(exist_ok=True)
+    (home / ".claude" / "settings.json").write_text(json.dumps({"hooks": hooks}))
+
+
+def needs_line(c, p) -> str:
+    return next(line for line in lines(c, p) if "needs you" in line)
+
+
+def test_needs_hook_from_fluffle_setup_or_claude_tmux_is_ok(tmp_path):
+    p, _ = probe(tmp_path)
+    for command in ("~/bin/fluffle-hook notify", "[ -x ~/bin/claude-tmux ] && ~/bin/claude-tmux set waiting || true"):
+        settings_file(tmp_path, {"Notification": [{"hooks": [{"type": "command", "command": command}]}]})
+        assert needs_line(cfg(), p) == "ok   needs you: a Notification hook marks waiting sessions"
+
+
+def test_needs_hook_missing_warns_with_the_fix(tmp_path):
+    p, _ = probe(tmp_path)
+    settings_file(tmp_path, {"Stop": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook stop"}]}]})
+    got = needs_line(cfg(), p)
+    assert got.startswith("warn needs you: no Notification hook") and "fluffle setup" in got
+
+
+def test_needs_hook_unreadable_settings_skip_and_claude_config_dir(tmp_path):
+    p, _ = probe(tmp_path)
+    assert needs_line(cfg(), p) == "skip needs you: could not read Claude Code's settings.json"
+    other = tmp_path / "cfgdir"
+    other.mkdir()
+    (other / "settings.json").write_text(json.dumps(
+        {"hooks": {"Notification": [{"hooks": [{"command": "fluffle-hook notify"}]}]}}))
+    p.env["CLAUDE_CONFIG_DIR"] = str(other)
+    assert needs_line(cfg(), p).startswith("ok   needs you")
+
+
+def test_needs_check_off_when_sessions_are_not_counted(tmp_path):
+    from glance.config import NeedsConfig
+
+    p, _ = probe(tmp_path)
+    c = dataclasses.replace(cfg(), needs=NeedsConfig(sessions=False))
+    assert not any("needs you" in line for line in lines(c, p))

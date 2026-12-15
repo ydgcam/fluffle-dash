@@ -18,7 +18,7 @@ def make(cls, name: str) -> Panel:
 
 
 WORKTREES = [("↑↓", "select repo"), ("c", "checkout"), ("p", "pull"), ("P", "push"), ("g", "gitclean"),
-             ("r", "refresh")]
+             ("G", "cleanup merged"), ("r", "refresh")]
 
 
 def test_worktrees_hints_exact():
@@ -80,8 +80,8 @@ def test_containers_pane_hints():
     from glance.widgets import ContainersPanel
 
     assert pane_hints(make(ContainersPanel, "containers")) == [
-        ("↑↓", "select"), ("D", "down"), ("U", "up"), ("b", "build"), ("B", "build no-cache"), ("x", "prune"),
-        ("r", "refresh"),
+        ("↑↓", "select"), ("D", "down"), ("U", "up"), ("S", "restart"), ("b", "build"), ("B", "build no-cache"),
+        ("X", "remove"), ("x", "prune"), ("l", "logs"), ("e", "shell"), ("o", "open"), ("r", "refresh"),
     ]
 
 

@@ -96,7 +96,7 @@ async def test_keybar_offers_only_the_keys_that_apply():
         await ready(pilot, app, ("repo-a", 7))
         app._refresh_keybar()
         bar = keybar(app)
-        assert "A approve" in bar and "C request changes" in bar and "e reviewers" not in bar
+        assert "A approve" in bar and "C request changes" in bar and "e reviewers" in bar
         app._review_sel = ("repo-a", 8)
         app._refresh_keybar()
         bar = keybar(app)
@@ -201,11 +201,7 @@ async def test_keys_refuse_on_rows_they_do_not_apply_to():
         await ready(pilot, app, ("repo-a", 8))
         await pilot.press("A", "C")
         await pilot.pause()
-        app._review_sel = ("repo-a", 7)
-        await pilot.press("e")
-        await pilot.pause()
-        assert notes[-3:] == ["that's your own PR: only reviewers approve or request changes"] * 2 + [
-            "reviewers can only be edited on your own PRs"]
+        assert notes[-2:] == ["that's your own PR: only reviewers approve or request changes"] * 2
         assert fake.seen == []
 
 
@@ -300,7 +296,7 @@ async def test_a_mouse_click_on_a_row_refreshes_the_key_bar():
         await click(("repo-a", 8))
         assert "e reviewers" in keybar(app) and "A approve" not in keybar(app)
         await click(("repo-a", 7))
-        assert "A approve" in keybar(app) and "e reviewers" not in keybar(app)
+        assert "A approve" in keybar(app) and "e reviewers" in keybar(app)
 
 
 async def test_a_refresh_that_moves_the_selection_refreshes_the_key_bar():
@@ -319,3 +315,115 @@ async def test_a_refresh_that_moves_the_selection_refreshes_the_key_bar():
         await settle(pilot, lambda: app._review_sel == ("repo-a", 8))
         await pilot.pause()
         assert "e reviewers" in keybar(app) and "A approve" not in keybar(app)
+
+
+async def test_edit_reviewers_on_someone_elses_pr_names_the_author_and_the_changes():
+    fake = FakeBitbucket()
+    fake.routes[("PUT", BASE + "7")] = {"id": 7}
+    app, notes, _ = writes_app(fake)
+    async with app.run_test(size=(200, 50)) as pilot:
+        await ready(pilot, app, ("repo-a", 7))
+        await pilot.press("e")
+        await settle(pilot, lambda: isinstance(app.screen, ReviewerPicker))
+        # Offered: current (Me), default (Kim), then members (Sam); never the author (Alex).
+        assert [p.name for p in app.screen.shown] == ["Me", "Kim", "Sam"]
+        await pilot.press("space", "down", "space")  # untick Me, tick Kim
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert app.screen._title == "edit reviewers on Alex's PR"
+        body = app.screen._body
+        assert body.startswith("repo-a#7  Fix login\nauthor: Alex\n")
+        assert "add:    Kim\nremove: Me\n" in body
+        assert body.endswith("before: Me\nafter:  Kim")
+        await pilot.press("y")
+        await settle(pilot, idle(app))
+        assert fake.writes() == [("PUT", BASE + "7")]
+        put = next(r for r in fake.seen if r.method == "PUT")
+        assert json.loads(put.content) == {"title": "Fix login", "description": "d7", "reviewers": [{"uuid": KIM}]}
+        assert notes[-1] == "reviewers updated on repo-a#7"
+
+
+async def test_own_pr_confirm_has_no_author_line():
+    fake = FakeBitbucket()
+    app, notes, _ = writes_app(fake)
+    async with app.run_test(size=(200, 50)) as pilot:
+        await ready(pilot, app, ("repo-a", 8))
+        await pilot.press("e")
+        await settle(pilot, lambda: isinstance(app.screen, ReviewerPicker))
+        await pilot.press("space", "down", "space")  # untick Sam, tick Kim
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert app.screen._title == "edit reviewers"
+        assert "author:" not in app.screen._body
+        assert "add:    Kim\nremove: Sam" in app.screen._body
+        await pilot.press("n")
+        await settle(pilot, idle(app))
+        assert fake.writes() == []
+
+
+async def test_edit_reviewers_sends_nothing_when_the_pr_changed_meanwhile():
+    fake = FakeBitbucket()
+    fake.routes[("PUT", BASE + "7")] = {"id": 7}
+    app, notes, _ = writes_app(fake)
+    async with app.run_test(size=(200, 50)) as pilot:
+        await ready(pilot, app, ("repo-a", 7))
+        await pilot.press("e")
+        await settle(pilot, lambda: isinstance(app.screen, ReviewerPicker))
+        await pilot.press("down", "space", "enter")  # tick Kim
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        fake.routes[("GET", BASE + "7")] = {**fake.routes[("GET", BASE + "7")], "description": "edited by Alex"}
+        await pilot.press("y")
+        await settle(pilot, idle(app))
+        assert fake.writes() == []
+        assert notes[-1] == "the PR changed while you were editing; nothing was sent. press e again"
+
+
+async def test_edit_reviewers_on_a_closed_pr_is_refused():
+    fake = FakeBitbucket()
+    fake.routes[("GET", BASE + "7")] = {**fake.routes[("GET", BASE + "7")], "state": "MERGED"}
+    app, notes, _ = writes_app(fake)
+    async with app.run_test(size=(200, 50)) as pilot:
+        await ready(pilot, app, ("repo-a", 7))
+        await pilot.press("e")
+        await settle(pilot, idle(app))
+        await pilot.pause()
+        assert notes[-1] == "the PR is merged"
+        assert fake.writes() == []
+
+
+async def test_a_403_on_someone_elses_pr_explains_write_access():
+    fake = FakeBitbucket()
+    fake.routes[("PUT", BASE + "7")] = 403
+    app, notes, calls = writes_app(fake)
+    async with app.run_test(size=(200, 50)) as pilot:
+        await ready(pilot, app, ("repo-a", 7))
+        await pilot.press("e")
+        await settle(pilot, lambda: isinstance(app.screen, ReviewerPicker))
+        await pilot.press("down", "space", "enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await settle(pilot, lambda: isinstance(app.screen, ErrorScreen))
+        assert app.screen._title == "bitbucket refused"
+        assert app.screen._text.endswith(
+            "\n\nediting reviewers on someone else's PR needs write access to the repository")
+        await settle(pilot, idle(app))
+        assert fake.writes() == [("PUT", BASE + "7")]
+        before = calls["reviews"]
+        app._wake("reviews", force=True)
+        await settle(pilot, lambda: calls["reviews"] > before)  # the pollers keep running
+
+
+async def test_a_403_on_your_own_pr_shows_bitbuckets_text_only():
+    fake = FakeBitbucket()
+    fake.routes[("PUT", BASE + "8")] = 403
+    app, notes, _ = writes_app(fake)
+    async with app.run_test(size=(200, 50)) as pilot:
+        await ready(pilot, app, ("repo-a", 8))
+        await pilot.press("e")
+        await settle(pilot, lambda: isinstance(app.screen, ReviewerPicker))
+        await pilot.press("down", "space", "enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await settle(pilot, lambda: isinstance(app.screen, ErrorScreen))
+        assert "write access" not in app.screen._text
+        await settle(pilot, idle(app))

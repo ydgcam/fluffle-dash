@@ -15,6 +15,13 @@ def run_hook(event, payload, monkeypatch, capsys, **kw):
 
 
 @pytest.fixture(autouse=True)
+def _no_tmux(monkeypatch):
+    """The suite may run inside the operator's tmux: never let a hook test mark a real window."""
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _sock(request, monkeypatch):
     if "h" in request.fixturenames:
         monkeypatch.setattr(paths, "socket_path", lambda: request.getfixturevalue("h").sock)
@@ -116,3 +123,53 @@ def test_drain_budget_is_one_second(monkeypatch, capsys):
     code, *_ = run_hook("drain", {"session_id": "s"}, monkeypatch, capsys)
     assert code == 0 and seen["timeout"] == 1
     assert hook.DRAIN_BUDGET == 1  # also the SIGALRM budget for the whole call
+
+
+class TmuxRecorder:
+    def __init__(self, exc=None):
+        self.calls = []
+        self.exc = exc
+
+    def __call__(self, argv, **kw):
+        self.calls.append(argv)
+        assert kw["timeout"] == hook.TMUX_TIMEOUT and kw["check"] is False
+        if self.exc:
+            raise self.exc
+
+
+def test_tmux_state_sets_and_clears_the_window_option():
+    rec = TmuxRecorder()
+    env = {"TMUX": "/tmp/t,1,0", "TMUX_PANE": "%3"}
+    hook.tmux_state("waiting", env, rec)
+    hook.tmux_state(None, env, rec)
+    assert rec.calls == [["tmux", "set-option", "-w", "-t", "%3", "@claude_state", "waiting"],
+                         ["tmux", "set-option", "-wu", "-t", "%3", "@claude_state"]]
+
+
+@pytest.mark.parametrize("env", [{}, {"TMUX": "x"}, {"TMUX_PANE": "%1"}])
+def test_tmux_state_is_a_no_op_outside_tmux(env):
+    rec = TmuxRecorder()
+    hook.tmux_state("waiting", env, rec)
+    assert rec.calls == []
+
+
+@pytest.mark.parametrize("exc", [FileNotFoundError("tmux"), __import__("subprocess").TimeoutExpired("tmux", 2)])
+def test_tmux_state_never_raises(exc):
+    hook.tmux_state("working", {"TMUX": "x", "TMUX_PANE": "%1"}, TmuxRecorder(exc))
+
+
+@pytest.mark.parametrize("event, state", [("stop", "waiting"), ("drain", "working"), ("notify", "waiting"),
+                                          ("end", None)])
+def test_each_event_marks_the_window(event, state, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(hook, "tmux_state", lambda s: seen.append(s))
+    monkeypatch.setattr(hook.client, "call", lambda op, *, timeout=5.0: {"ok": True, "text": ""})
+    code, out, err = run_hook(event, {"session_id": "s"}, monkeypatch, capsys)
+    assert code == 0 and out == "" and seen == [state]
+
+
+def test_no_session_id_marks_nothing(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(hook, "tmux_state", lambda s: seen.append(s))
+    code, *_ = run_hook("notify", {}, monkeypatch, capsys)
+    assert code == 0 and seen == []

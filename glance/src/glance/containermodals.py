@@ -1,4 +1,5 @@
-"""Popups for the container actions: the action log, the prune level and engine pickers, the volume warning."""
+"""Popups for the container actions: the action log, the prune level and engine pickers, the volume warning,
+and a container's logs."""
 
 import re
 import time
@@ -18,6 +19,7 @@ from textual.widgets.option_list import Option
 
 from glance import debuglog
 from glance.gitmodals import MODAL_CSS, ConfirmScreen, _keep_spacing
+from glance.peekmodal import PeekScreen
 from glance.render import bytes_text, clean
 
 LOG_CAP = 5000
@@ -243,6 +245,16 @@ class EnginePicker(_Picker[str]):
         super().__init__("engine", [clean(e) for e in engines], engines)
 
 
+class NeedsPicker(_Picker[int]):
+    """`!`: what needs the operator, one line each; enter acts on the highlighted one (its index), escape gives
+    None."""
+
+    CSS = PICKER_CSS.format(name="NeedsPicker")
+
+    def __init__(self, labels: list[str]):
+        super().__init__("needs you · enter goes there", [clean(label) for label in labels], range(len(labels)))
+
+
 class Sized(Protocol):
     label: str
     size: int | None
@@ -313,3 +325,47 @@ class PruneConfirmScreen(ConfirmScreen):
         text.append("\n\ny yes · n/esc no")
         with VerticalScroll():
             yield Static(text, markup=False)
+
+
+class LogsScreen(PeekScreen):
+    """`l` on a container: its recent logs, newest at the bottom. r fetches again; f follows (fetches every
+    FOLLOW_EVERY seconds while open, pinned to the bottom); esc or l closes."""
+
+    FOLLOW_EVERY = 2.0
+    BINDINGS = [
+        Binding("escape", "dismiss(None)", "close"),
+        Binding("l", "dismiss(None)", "close"),
+        Binding("i", "noop", show=False),  # PeekScreen's close key; logs close on l
+        Binding("r", "refetch", "reload"),
+        Binding("f", "follow", "follow"),
+    ]
+    HELP = "↑↓ / pgup pgdn scroll · r reload · f follow · esc or l close"
+
+    def __init__(self, title: str, fetch):
+        super().__init__(title, fetch)
+        self.following = False
+        self._timer: Timer | None = None
+        self._base_title = title
+
+    def action_noop(self) -> None:
+        pass
+
+    def action_refetch(self) -> None:
+        """Fetch again, keeping the shown lines until the new ones arrive."""
+        self.run_worker(self._load(), group="peek-load", exclusive=True, exit_on_error=False)
+
+    def action_follow(self) -> None:
+        self.following = not self.following
+        if self.following:
+            self._timer = self.set_interval(self.FOLLOW_EVERY, self.action_refetch)
+            self.action_refetch()
+        elif self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+        self._title = self._base_title + (" · following" if self.following else "")
+        self.query_one("#peek-title", Static).update(self._title_text())
+
+    def _redraw(self) -> None:
+        super()._redraw()
+        if self.state == "loaded":
+            self.call_after_refresh(self.query_one(VerticalScroll).scroll_end, animate=False)

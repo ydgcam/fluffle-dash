@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.6 (2026-12-15)
+
+- The courier now wakes an idle session with a short fixed line ("N new fluffle messages waiting for you") and
+  leaves the mail for the hook to deliver in the woken turn. It used to copy every pending message verbatim,
+  and a long one (a Big Bun digest) failed that copy every time and blocked the whole queue, so an idle Big Bun
+  in delegate mode never heard about held requests. Peer text no longer passes through the courier's model.
+- The courier wakes once per batch of new mail and backs off after a failure (30 s, doubling to 5 min) rather than
+  retrying every tick.
+- `fluffle-hook` marks the session's tmux window: waiting on Stop and Notification, working on PostToolUse and
+  UserPromptSubmit, cleared on SessionEnd (window option `@claude_state`). Outside tmux nothing changes.
+- `fluffle setup` adds the Notification and SessionEnd hooks. Rerun it on each machine; it adds only what's missing.
+- fluffled's `roster` reply carries `held`, the number of messages held for the operator (a count, no bodies).
+- Fewer status messages are held as requests. A leading verb counts as an imperative only at a sentence start (start
+  of text, after `. ! ?`, or at the start of a line past a list marker), not after `, ; : -` or inside a word
+  (`/code-review`, `read-only`), and not as a `Fix:` style label. Text in backticks, fenced blocks or double quotes
+  is ignored.
+- Restart fluffled (`fluffle --stop`, then `fluffle`) after upgrading.
+
 ## 0.1.5 (2026-12-11)
 
 - small fixes after testing spinning up from readme

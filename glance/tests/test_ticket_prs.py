@@ -3,7 +3,7 @@ import pytest
 
 from glance.bitbucket_api import TICKET_PR_FIELDS, TOO_MANY_PRS, BitbucketClient, BitbucketError
 from glance.config import ReviewsConfig, SprintFlagsConfig, load
-from glance.sources.ticket_prs import TicketPrsSource, parse_prs
+from glance.sources.ticket_prs import KEY_CHUNK, TicketPrsSource, parse_prs
 from glance.sprint_flags import PullRequest, TicketPrs
 
 ME = "{00000000-0000-0000-0000-000000000000}"
@@ -104,6 +104,39 @@ async def test_source_queries_authored_then_each_repo_and_dedupes():
         PullRequest("example-workspace/repo-b", 2, "DEMO-1/x", "t", "MERGED"),
         PullRequest("example-workspace/repo-z", 7, "DEMO-1/a", "t", "OPEN"),
     ))
+
+
+class ChunkClient:
+    """A stand-in client recording each ticket_prs call's keys; call number `fail_on` (1-based) raises."""
+
+    def __init__(self, fail_on: int | None = None):
+        self.calls: list[tuple[list[str], str | None, str | None]] = []
+        self.fail_on = fail_on
+
+    async def ticket_prs(self, keys, author=None, repo=None):
+        self.calls.append((list(keys), author, repo))
+        if len(self.calls) == self.fail_on:
+            raise BitbucketError("boom")
+        return [row(1, "DEMO-1/a")]
+
+
+async def test_fetch_chunks_keys():
+    keys = [f"DEMO-{n}" for n in range(1, 46)]
+    fake = ChunkClient()
+    got = await TicketPrsSource(fake, CFG).fetch(keys)
+    assert KEY_CHUNK == 20
+    for query in ((ME, None), (None, "repo-a"), (None, "repo-b")):  # the author query and each repo
+        chunks = [k for k, a, r in fake.calls if (a, r) == query]
+        assert [len(c) for c in chunks] == [20, 20, 5]
+        assert sorted(k for c in chunks for k in c) == sorted(keys)
+    assert got.keys == frozenset(keys)
+    assert len(got.prs) == 1  # the same PR from every call, kept once
+
+
+async def test_fetch_chunk_failure_fails_whole_fetch():
+    fake = ChunkClient(fail_on=2)
+    with pytest.raises(BitbucketError):
+        await TicketPrsSource(fake, CFG).fetch([f"DEMO-{n}" for n in range(1, 46)])
 
 
 async def test_source_with_no_keys_calls_nothing():

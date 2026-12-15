@@ -14,6 +14,13 @@ TESTS = Path(__file__).resolve().parent
 TERMS = Path(os.environ.get("PRIVACY_TERMS_FILE") or "/nonexistent")
 
 OK_HOSTS = {"example.atlassian.net", "api.atlassian.com", "bitbucket.org", "api.bitbucket.org"}
+
+
+def _ok_host(host: str | None) -> bool:
+    """An allowed host, or a name RFC 6761 reserves (localhost, the .test TLD): those can't be anyone's real host."""
+    return host in OK_HOSTS or host == "localhost" or bool(host and host.endswith(".test"))
+
+
 OK_SLUGS = {"example-workspace", "repo-a", "repo-b", "repo-c"}
 BB_PATH_RE = re.compile(
     r"bitbucket\.org/(?:2\.0/(repositories|pullrequests|workspaces)/)?([^/?#\s\"'<>)\]]+)(?:/([^/?#\s\"'<>)\]]+))?"
@@ -46,7 +53,7 @@ def fake_value_problems(files) -> list[str]:
     bad = []
     for p, text in files:
         for m in URL_RE.finditer(text):
-            if urlparse(m.group()).hostname not in OK_HOSTS:
+            if not _ok_host(urlparse(m.group()).hostname):
                 bad.append(f"{_at(p, text, m.start())}: foreign url host")
         for m in UUID_RE.finditer(text):
             if set(m.group().replace("-", "")) != {"0"}:
@@ -90,7 +97,7 @@ def foreign_host_problems(files) -> list[str]:
                 host = urlparse(m.group()).hostname
             except ValueError:
                 continue
-            if host not in OK_HOSTS:
+            if not _ok_host(host):
                 bad.append(f"{_at(p, text, m.start())}: foreign url host")
     return bad
 
@@ -152,9 +159,12 @@ def test_no_local_work_terms():
         for n, line in enumerate(TERMS.read_text().splitlines(), 1)
         if line.strip() and not line.lstrip().startswith("#")
     ]
+    # Whole words only (letters and digits bound a word; `_`, `-` and `.` separate): a short term must not match
+    # inside an ordinary longer word.
+    patterns = [(n, re.compile(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])")) for n, t in terms]
     hits = []
     for p, text in text_files(PKG, TESTS):
         low = text.lower()
-        hits += [n for n, t in terms if t in low]
+        hits += [n for n, pat in patterns if pat.search(low)]
     # Never print the term itself: only its line number in the terms file.
     assert not hits, f"terms file lines found in glance files: {sorted(set(hits))}"

@@ -12,6 +12,7 @@ from rich.cells import cell_len
 import glance.__main__ as glance_main
 from glance.sorting import Sort
 from glance import app as app_module
+from glance import render
 from glance.app import GlanceApp, RepoCache, Sources
 from glance.config import Config, ContainersConfig, JiraConfig, Refresh
 from glance.snapshot import SourceError
@@ -1075,8 +1076,8 @@ async def test_containers_panel_rows_totals_stats_and_disk():
         await settle(pilot, lambda: loaded(app, calls)() and "1.5%" in body(app, "containers")
                      and "28 MiB" in body(app, "containers"))
         lines = body(app, "containers").split("\n")
-        assert lines[0].startswith("podman") and "4.0 GiB / 100 GiB" in lines[0]
-        assert lines[1].startswith("docker") and "71 GiB · 6.0 GiB reclaimable · prune?" in lines[1]
+        assert lines[0].startswith("  podman") and "4.0 GiB / 100 GiB" in lines[0]
+        assert lines[1].startswith("  docker") and "71 GiB · 6.0 GiB reclaimable · prune?" in lines[1]
         assert "412 MiB" in body(app, "containers")
         assert "1 running · 0 exited" in app.panel("containers").title_text.plain
         assert "⚠" not in app.panel("containers").title_text.plain
@@ -1104,8 +1105,8 @@ async def test_review_focus_1_docker_down_podman_rows_and_totals_stay():
         await settle(pilot, lambda: "docker: not running" in body(app, "containers")
                      and "28 MiB" in body(app, "containers") and "1.5%" in body(app, "containers"))
         lines = body(app, "containers").split("\n")
-        assert lines[0].startswith("podman") and "4.0 GiB / 100 GiB" in lines[0]
-        assert lines[1] == "docker: not running"
+        assert lines[0].startswith("  podman") and "4.0 GiB / 100 GiB" in lines[0]
+        assert lines[1] == "  docker: not running"
         assert "web-container" in body(app, "containers")
 
 
@@ -1130,8 +1131,8 @@ async def test_review_focus_1_podman_stopped_docker_rows_and_totals_stay():
         await settle(pilot, lambda: "podman: machine stopped" in body(app, "containers")
                      and "0.5%" in body(app, "containers") and "71 GiB" in body(app, "containers"))
         lines = body(app, "containers").split("\n")
-        assert lines[0] == "podman: machine stopped"
-        assert lines[1].startswith("docker") and "prune?" in lines[1]
+        assert lines[0] == "  podman: machine stopped"
+        assert lines[1].startswith("  docker") and "prune?" in lines[1]
         assert "db" in body(app, "containers") and "exited 125" not in body(app, "containers")
 
 
@@ -1262,7 +1263,8 @@ def mine_items() -> list[ReviewItem]:
 
 
 def mine_loaded(app: GlanceApp):
-    return lambda: "#71" in body(app, "reviews") and "web-container" in body(app, "containers")
+    # "web-c": at 60 columns the containers' marker lead leaves the name cropped.
+    return lambda: "#71" in body(app, "reviews") and "web-c" in body(app, "containers")
 
 
 async def test_reviews_panel_shows_yours_rows_and_count():
@@ -2334,7 +2336,9 @@ def test_help_lists_git_keys():
     assert "tab  move focus · ↑↓ select a row (sprint, reviews, available)" in lines
     at = next(i for i, line in enumerate(lines) if line.startswith("g  group sprint"))
     assert lines[at + 1] == "↑↓ select a repo · c checkout · p pull · P push · g gitclean (worktrees)"
-    assert lines[at + 2] == "↑↓ select a session · enter go to · x kill (sessions)"
+    assert lines[at + 2] == ("G  clean up merged tickets: wt-serve container, idle session, worktree (worktrees, "
+                             "one confirm)")
+    assert lines[at + 3] == "↑↓ select a session · enter go to · x kill (sessions)"
 
 
 # ---- key bar (the focused pane's keys, above the panels)
@@ -2342,8 +2346,10 @@ def test_help_lists_git_keys():
 from textual.widgets import Static  # noqa: E402  (kept with this section)
 
 
-WORKTREES_BAR = "worktrees · ↑↓ select repo · c checkout · p pull · P push · g gitclean · r refresh"
-CONTAINERS_BAR = "containers · ↑↓ select · D down · U up · b build · B build no-cache · x prune · r refresh"
+WORKTREES_BAR = ("worktrees · ↑↓ select repo · c checkout · p pull · P push · g gitclean · G cleanup merged · "
+                 "r refresh")
+CONTAINERS_BAR = ("containers · ↑↓ select · D down · U up · S restart · b build · B build no-cache · X remove · "
+                  "x prune · l logs · e shell · o open · r refresh")
 
 
 def keybar(app: GlanceApp) -> str:
@@ -2692,8 +2698,9 @@ async def test_session_action_one_at_a_time(monkeypatch):
 import json as _cjson  # noqa: E402
 
 from glance import stacks as stacks_module  # noqa: E402
-from glance.containermodals import LevelPicker, LogScreen, VolumeWarningScreen  # noqa: E402
-from glance.dockerops import prune_steps  # noqa: E402
+from glance import containerpeek  # noqa: E402
+from glance.containermodals import LevelPicker, LogScreen, LogsScreen, VolumeWarningScreen  # noqa: E402
+from glance.dockerops import COMPOSE_ROW, prune_steps  # noqa: E402
 from glance.sources.containers import PODMAN_NOT_RUNNING, Stack  # noqa: E402
 
 C_WEB, C_WORKER, C_LOOSE = "a1" * 32, "b2" * 32, "c3" * 32
@@ -3043,17 +3050,278 @@ async def test_down_stack_up_runs_and_d_forgets(tmp_path):
         assert len(stream.calls) == 1
 
 
-async def test_container_non_compose_message(tmp_path):
+async def to_loose(pilot) -> None:
+    for _ in range(3):
+        await pilot.press("down")
+
+
+async def test_standalone_container_up_down_restart(tmp_path):
+    """U / D / S on a container outside any compose stack: start, stop, restart, no confirm (all reversible)."""
     app, world, stream, notes = ctr_app(tmp_path)
     async with app.run_test(size=(140, 40)) as pilot:
         await ctr_ready(pilot, app)
-        for _ in range(3):
-            await pilot.press("down")
-        for key in ("D", "U", "b", "B"):
+        await to_loose(pilot)
+        assert app._ctr_sel == ("ctr", "docker", C_LOOSE)
+        for key in ("D", "U", "S"):
             await pilot.press(key)
+            await settle(pilot, lambda: not isinstance(app.screen, ConfirmScreen) and action_idle(app)())
+        assert [a for a, _, _ in stream.calls] == [
+            ["docker", "stop", "--", C_LOOSE],
+            ["docker", "start", "--", C_LOOSE],
+            ["docker", "restart", "--", C_LOOSE],
+        ]
+        assert notes == ["stop loose…", "loose stopped", "start loose…", "loose started",
+                         "restart loose…", "loose restarted"]
+
+
+async def test_standalone_container_rm_confirms(tmp_path):
+    app, world, stream, notes = ctr_app(tmp_path)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await to_loose(pilot)
+        for key in ("enter", "n"):
+            await pilot.press("X")
+            await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+            assert app.screen._title == "remove"
+            assert app.screen._body == "\n".join([
+                "remove loose? the container is deleted.",
+                "volumes are kept.",
+                "",
+                f"docker rm -f -- {C_LOOSE}",
+            ])
+            await pilot.press(key)
+            await settle(pilot, action_idle(app))
+        assert stream.calls == []
+        await pilot.press("X")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await settle(pilot, lambda: stream.calls and app._action_running is None)
+        assert stream.argvs() == [["docker", "rm", "-f", "--", C_LOOSE]]
+        assert notes[-1] == "loose removed"
+
+
+async def test_wt_serve_container_removed_through_wt_serve(tmp_path):
+    """A wt-serve container: U is a plain start, X runs `wt-serve down` and its confirm names the worktree."""
+    app, world, stream, notes = ctr_app(tmp_path)
+    world.containers[2] = dataclasses.replace(world.containers[2], wt_service="shop", wt_worktree="/src/shop-proj-12")
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await to_loose(pilot)
+        await pilot.press("U")
+        await settle(pilot, lambda: stream.calls and action_idle(app)())
+        await pilot.press("X")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert app.screen._body == "\n".join([
+            "remove loose? the container is deleted.",
+            "volumes are kept.",
+            "served by wt-serve: /src/shop-proj-12 (its placeholder stubs and state go too)",
+            "",
+            "wt-serve down shop /src/shop-proj-12",
+        ])
+        await pilot.press("y")
+        await settle(pilot, lambda: len(stream.calls) == 2 and action_idle(app)())
+        assert stream.argvs() == [["docker", "start", "--", C_LOOSE], ["wt-serve", "down", "shop", "/src/shop-proj-12"]]
+
+
+async def test_podman_container_with_wt_serve_labels_is_plain(tmp_path):
+    """wt-serve drives docker only: on podman its labels change nothing, and the confirm doesn't mention it."""
+    app, world, stream, notes = ctr_app(tmp_path)
+    world.podman_error = None
+    world.containers[2] = dataclasses.replace(world.containers[2], engine="podman", wt_service="shop",
+                                              wt_worktree="/src/shop-proj-12")
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app, want=("ctr", "podman", C_LOOSE))
+        app._ctr_sel = ("ctr", "podman", C_LOOSE)
+        await pilot.press("X")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert "wt-serve" not in app.screen._body
+        assert app.screen._body.endswith(f"podman rm -f -- {C_LOOSE}")
+
+
+async def test_standalone_container_cannot_build(tmp_path):
+    app, world, stream, notes = ctr_app(tmp_path)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await to_loose(pilot)
+        await pilot.press("b", "B")
         await pilot.pause()
-        assert notes == ["not part of a compose stack"] * 4
+        assert notes == ["can't build a container outside a compose stack"] * 2
         assert stream.calls == [] and app._action_running is None
+
+
+async def test_restart_and_remove_are_for_standalone_containers(tmp_path):
+    app, world, stream, notes = ctr_app(tmp_path)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await pilot.press("S", "X")  # on the shop stack
+        await pilot.press("down")
+        await pilot.press("S", "X")  # on a shop container
+        await pilot.pause()
+        assert notes == ["restart and remove are for containers outside a compose stack; use D / U here"] * 4
+        assert stream.calls == [] and app._action_running is None
+
+
+async def test_run_container_op_runs_without_confirm_and_returns_rc(tmp_path):
+    """The entry point for done-ticket cleanup: no confirm, the busy slot held while it runs, the rc returned."""
+    stream = FakeStream(rc=3)
+    stream.gate = asyncio.Event()
+    app, world, stream, notes = ctr_app(tmp_path, stream=stream)
+    loose = world.containers[2]
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        task = asyncio.ensure_future(app.run_container_op("rm", loose))
+        await settle(pilot, lambda: stream.calls)
+        assert app._action_running == "rm loose" and not isinstance(app.screen, ConfirmScreen)
+        assert await app.run_container_op("stop", loose) is None  # busy
+        stream.gate.set()
+        assert await task == 3
+        assert stream.argvs() == [["docker", "rm", "-f", "--", C_LOOSE]]
+        assert app._action_running is None
+        assert notes == ["rm loose…", "busy: rm loose", "rm loose failed, L for log"]
+        stream.rc = 0
+        assert await app.run_container_op("stop", loose) == 0
+        assert notes[-1] == "loose stopped"
+
+
+async def test_run_container_op_refuses_a_compose_container(tmp_path):
+    app, world, stream, notes = ctr_app(tmp_path)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        assert await app.run_container_op("stop", world.containers[0]) is None
+        assert notes == [COMPOSE_ROW] and stream.calls == [] and app._action_running is None
+
+
+class LogsRunner:
+    """The engine runner for `logs`: answers from `out` / `err` / `rc`, records every argv."""
+
+    def __init__(self, out="2026-12-14T10:00:00Z hello\n", err="2026-12-14T10:00:01Z oops\n", rc=0):
+        self.calls: list[list[str]] = []
+        self.out, self.err, self.rc = out, err, rc
+
+    async def __call__(self, argv, timeout, **kw):
+        self.calls.append(list(argv))
+        return Completed(self.rc, self.out, self.err)
+
+
+async def test_l_shows_a_containers_logs_both_streams_in_order(tmp_path):
+    app, world, stream, notes = ctr_app(tmp_path)
+    runner = app.sources.engine_run = LogsRunner()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await pilot.press("down")  # shop-web-1: a compose container works too
+        await pilot.press("l")
+        await settle(pilot, lambda: isinstance(app.screen, LogsScreen) and app.screen.state == "loaded")
+        assert runner.calls == [["docker", "logs", "--tail", "300", "--timestamps", "--", C_WEB]]
+        shown = str(app.screen.query_one("#peek-body").render())
+        assert shown == "2026-12-14T10:00:00Z hello\n2026-12-14T10:00:01Z oops"
+        assert app.screen._title == "logs · shop-web-1"
+        runner.out = "2026-12-14T10:00:02Z again\n"
+        await pilot.press("r")
+        await settle(pilot, lambda: len(runner.calls) == 2)
+        await pilot.press("i")  # not a close key here
+        await pilot.pause()
+        assert isinstance(app.screen, LogsScreen)
+        await pilot.press("l")
+        await settle(pilot, lambda: not isinstance(app.screen, LogsScreen))
+
+
+async def test_logs_follow_refetches_until_toggled_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(LogsScreen, "FOLLOW_EVERY", 0.05)
+    app, world, stream, notes = ctr_app(tmp_path)
+    runner = app.sources.engine_run = LogsRunner()
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await to_loose(pilot)
+        await pilot.press("l")
+        await settle(pilot, lambda: isinstance(app.screen, LogsScreen) and app.screen.state == "loaded")
+        await pilot.press("f")
+        assert app.screen._title == "logs · loose · following"
+        await settle(pilot, lambda: len(runner.calls) >= 4)
+        await pilot.press("f")
+        assert app.screen._title == "logs · loose"
+        n = len(runner.calls)
+        await pilot.pause(0.2)
+        assert len(runner.calls) <= n + 1  # at most the fetch already in flight
+
+
+async def test_logs_failure_shows_the_engines_last_error_line(tmp_path):
+    app, world, stream, notes = ctr_app(tmp_path)
+    app.sources.engine_run = LogsRunner(out="", err="noise\nError: no such container\n", rc=1)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await to_loose(pilot)
+        await pilot.press("l")
+        await settle(pilot, lambda: isinstance(app.screen, LogsScreen) and app.screen.state == "error")
+        assert app.screen.error == "docker logs failed: Error: no such container"
+
+
+async def test_look_keys_need_a_container_row(tmp_path):
+    app, world, stream, notes = ctr_app(tmp_path)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)  # the shop stack header is selected
+        await pilot.press("l", "e", "o")
+        await pilot.pause()
+        assert notes == ["select a container first"] * 3
+
+
+async def test_e_opens_a_shell_window_in_tmux(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0")
+    monkeypatch.setenv("TMUX_PANE", "%4")
+    app, world, stream, notes = ctr_app(tmp_path)
+    calls = []
+
+    async def tmux(argv, timeout, **kw):
+        calls.append(list(argv))
+        return Completed(0, "%9\n", "")
+
+    app.sources.sessionops = tmux
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await to_loose(pilot)
+        await pilot.press("e")
+        await settle(pilot, lambda: notes)
+        assert calls == [["tmux", "new-window", "-a", "-t", "%4", "-n", "sh:loose", "-c", os.path.expanduser("~"),
+                          "docker", "exec", "-it", "--", C_LOOSE, "sh", "-c", containerpeek.SHELL]]
+        assert notes == ["shell in loose"]
+        await pilot.press("up")  # shop-worker-1 has exited
+        await pilot.press("e")
+        await pilot.pause()
+        assert notes[-1] == "shop-worker-1 is not running" and len(calls) == 1
+
+
+async def test_e_outside_tmux_says_so(tmp_path, monkeypatch):
+    monkeypatch.delenv("TMUX", raising=False)
+    app, world, stream, notes = ctr_app(tmp_path)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await to_loose(pilot)
+        await pilot.press("e")
+        await pilot.pause()
+        assert notes == ["not inside tmux: can't open a shell pane"]
+
+
+async def test_o_opens_the_published_port_or_says_there_is_none(tmp_path, monkeypatch):
+    recorded = []
+
+    async def fake_run(argv, timeout):
+        recorded.append(list(argv))
+        return Completed(0, "", "")
+
+    monkeypatch.setattr(app_module, "run", fake_run)
+    monkeypatch.setattr(app_module, "openers", lambda: ("xdg-open",))
+    monkeypatch.setattr(app_module.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "xdg-open" else None)
+    app, world, stream, notes = ctr_app(tmp_path)
+    world.containers[2] = dataclasses.replace(world.containers[2], ports=("80", "8081→80"))
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await to_loose(pilot)
+        await pilot.press("o")
+        await settle(pilot, lambda: recorded)
+        assert recorded == [["/usr/bin/xdg-open", "http://localhost:8081/"]]
+        await pilot.press("up")  # shop-worker-1: no ports
+        await pilot.press("o")
+        await pilot.pause()
+        assert notes == ["shop-worker-1 publishes no port"] and len(recorded) == 1
 
 
 async def test_container_actions_unavailable_without_engine(tmp_path):
@@ -3411,7 +3679,8 @@ async def test_containers_pane_keybar_hints(tmp_path):
     async with app.run_test(size=(200, 40)) as pilot:
         await ctr_ready(pilot, app)
         await settle(pilot, lambda: keybar(app) == (
-            "containers · ↑↓ select · D down · U up · b build · B build no-cache · x prune · r refresh"))
+            "containers · ↑↓ select · D down · U up · S restart · b build · B build no-cache · X remove · x prune · "
+            "l logs · e shell · o open · r refresh"))
 
 
 def test_sources_default_wires_engine_runner_and_streamer():
@@ -4313,3 +4582,836 @@ async def test_reviews_o_without_a_browser_uses_the_system_opener(monkeypatch):
         await pilot.press("o")
         await settle(pilot, lambda: recorded)
     assert recorded == [["/usr/bin/xdg-open", f"{PR}142"]]
+
+
+# ---- the "needs you" badge
+
+from glance import needs as needs_module  # noqa: E402
+from glance.config import NeedsConfig  # noqa: E402
+from glance.containermodals import NeedsPicker  # noqa: E402
+
+NEEDS_WAITING = needs_module.Raw((needs_module.Window("@5", "main", "5", "hoppy", (500,)),), {}, None)
+
+
+def needs_app(tmp_path, raw: needs_module.Raw, *, items=None, bell=False):
+    calls = Counter()
+    cfg = dataclasses.replace(config6(), needs=NeedsConfig(bell=bell))
+    srcs = sources6(calls, reviews=FakeReviews(calls, items) if items is not None else None)
+    state = {"raw": raw}
+
+    async def fetch_needs():
+        calls["needs"] += 1
+        return state["raw"]
+
+    srcs.needs = fetch_needs
+    tmux = []
+
+    async def runner(argv, timeout, **kw):
+        tmux.append(list(argv))
+        return Completed(0, "", "")
+
+    srcs.sessionops = runner
+    app = GlanceApp(cfg, sources=srcs)
+    app.seen_path = tmp_path / "state" / "glance" / "seen.json"
+    notes: list[str] = []
+    app.notify = lambda message, **kw: notes.append(str(message))
+    return app, state, tmux, notes
+
+
+async def test_needs_badge_in_the_key_bar_and_bang_switches_to_the_window(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0")
+    app, state, tmux, notes = needs_app(tmp_path, NEEDS_WAITING)
+    async with app.run_test(size=(200, 40)) as pilot:
+        await settle(pilot, lambda: keybar(app).endswith("● 1 needs you · !"))
+        await pilot.press("exclamation_mark")
+        await settle(pilot, lambda: isinstance(app.screen, NeedsPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: tmux)
+        assert tmux == [["tmux", "switch-client", "-t", "@5"]]
+        state["raw"] = needs_module.Raw((), {}, None)
+        app._wake("needs", force=True)
+        await settle(pilot, lambda: "need" not in keybar(app))
+        await pilot.press("exclamation_mark")
+        await pilot.pause()
+        assert notes[-1] == "nothing needs you"
+
+
+async def test_needs_held_requests_counted_and_bell_rings_only_on_a_rise(tmp_path):
+    app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw((), {}, 1), bell=True)
+    rings = []
+    app.bell = lambda: rings.append(1)
+    async with app.run_test(size=(200, 40)) as pilot:
+        await settle(pilot, lambda: "● 1 needs you" in keybar(app))
+        assert rings == []  # already there at startup
+        state["raw"] = needs_module.Raw((), {}, 3)
+        app._wake("needs", force=True)
+        await settle(pilot, lambda: app._needs and app._needs[0].label == "3 fluffle requests held for you")
+        assert "● 1 needs you" in keybar(app) and rings == []  # still one need: the held count is one line
+        state["raw"] = dataclasses.replace(NEEDS_WAITING, held=2)
+        app._wake("needs", force=True)
+        await settle(pilot, lambda: "● 2 need you" in keybar(app))
+        assert rings == [1]
+
+
+async def test_needs_pr_news_seeded_saved_and_cleared_when_opened(tmp_path, monkeypatch):
+    recorded = []
+
+    async def fake_run(argv, timeout):
+        recorded.append(list(argv))
+        return Completed(0, "", "")
+
+    monkeypatch.setattr(app_module, "run", fake_run)
+    monkeypatch.setattr(app_module, "openers", lambda: ("xdg-open",))
+    monkeypatch.setattr(app_module.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "xdg-open" else None)
+    mine = ReviewItem("mine", "repo-a", 7, "My change", f"{PR}7", UPDATED, changes_requested=True, authored=True)
+    quiet = ReviewItem("mine", "repo-a", 8, "Quiet one", f"{PR}8", UPDATED, authored=True)
+    app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw((), {}, None), items=[mine, quiet])
+    async with app.run_test(size=(200, 40)) as pilot:
+        await settle(pilot, lambda: "● 1 needs you" in keybar(app))
+        saved = _json.loads(app.seen_path.read_text())["prs"]
+        assert saved == {"repo-a#7": "", "repo-a#8": needs_module.stamp(UPDATED)}
+        await pilot.press("exclamation_mark")
+        await settle(pilot, lambda: isinstance(app.screen, NeedsPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: recorded)
+        assert len(recorded) == 1 and recorded[0][-1] == f"{PR}7"  # through _open_review's safe_pr_url
+        await settle(pilot, lambda: "need" not in keybar(app))
+        assert _json.loads(app.seen_path.read_text())["prs"]["repo-a#7"] == needs_module.stamp(UPDATED)
+
+
+async def test_needs_off_without_a_needs_source_writes_nothing(tmp_path):
+    calls = Counter()
+    app = GlanceApp(config6(), sources=sources6(calls))
+    app.seen_path = tmp_path / "seen.json"
+    async with app.run_test(size=(200, 40)) as pilot:
+        await settle(pilot, reviews_loaded(app))
+        assert "need" not in keybar(app) and not app.seen_path.exists()
+
+
+def test_ticket_pr_keys_include_worktree_branches():
+    from glance.snapshot import Snapshot
+
+    calls = Counter()
+    app = GlanceApp(config6(JIRA), sources=sources6(calls, sprint=FakeSprint(calls)))
+    sprint = Sprint(1, "Sprint 1", "active", None)
+    issue = Issue("DEMO-1", "summary", "In Progress", "indeterminate", "Story", None, None, (sprint,))
+    app._snaps["jira"] = Snapshot(SprintView([SprintGroup(sprint, [issue], {"new": 0, "indeterminate": 1, "done": 0},
+                                                          None, None)]), 1.0)
+
+    def row(branch):
+        return TreeRow(Worktree("/repos/shop/wt", None, branch, False, False, None, None), None, None)
+
+    app._tree_snaps["trees_full"] = Snapshot([RepoTrees("/repos/shop", [row("demo-9-old"), row("DEMO-1-also"), row("main"),
+                                                                       row(None)],
+                                                        None)], 2.0)
+    assert app._ticket_pr_keys() == ["DEMO-1", "DEMO-9"]
+
+
+async def test_app_session_rows_show_ticket():
+    calls = Counter()
+    src = sources(calls)
+    plain_worktrees = src.worktrees
+
+    async def worktrees(untracked: bool) -> list[RepoTrees]:
+        repos = await plain_worktrees(untracked)
+        return [replace(repo, rows=[replace(row, tree=replace(row.tree, branch="DEMO-1-x"))
+                                    if row.tree.path == TREE else row for row in repo.rows]) for repo in repos]
+
+    src.worktrees = worktrees
+    app = GlanceApp(config(), sources=src)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await settle(pilot, lambda: "DEMO-1" in body(app, "sessions"))
+        assert "ticket" in body(app, "sessions")
+
+
+# ---- cross-panel link markers
+
+LINK_TREES = {"DEMO-1": "/repos/shop/.claude/worktrees/one", "DEMO-2": "/repos/shop/.claude/worktrees/two"}
+
+
+def link_app() -> GlanceApp:
+    """Two tickets, each with a worktree, a session, a container and a review PR."""
+    calls = Counter()
+    src = sources6(calls, sprint=FakeSprintTwo(calls),
+                   reviews=FakeReviews(calls, [
+                       ReviewItem(REVIEW, "repo-a", 1, "DEMO-1: Fix the login redirect", f"{PR}1", UPDATED),
+                       ReviewItem(REVIEW, "repo-a", 2, "DEMO-2: Add export button", f"{PR}2", UPDATED),
+                   ]))
+
+    async def sessions() -> SessionsView:
+        return SessionsView([SessionRow(Session(f"s{n}", f"sess-{n}", "interactive", "busy", path + "/src", None, None),
+                                        "—") for n, path in enumerate(LINK_TREES.values(), 1)], None)
+
+    async def worktrees(untracked: bool) -> list[RepoTrees]:
+        rows = [TreeRow(Worktree(path, "def", f"{key}-work", False, False, None, None), TreeStatus(0, 0, 0), None)
+                for key, path in LINK_TREES.items()]
+        return [RepoTrees("/repos/shop", rows, None)]
+
+    async def containers() -> list[EngineList]:
+        found = [dataclasses.replace(web_container(f"web-{n}"), id=f"{n}" * 64, project=None, wt_worktree=path)
+                 for n, path in enumerate(LINK_TREES.values(), 1)]
+        return [EngineList("podman", found, None), EngineList("docker", [], None)]
+
+    src.sessions, src.worktrees, src.containers = sessions, worktrees, containers
+    return GlanceApp(config6(JIRA), sources=src)
+
+
+class FakeSprintTwo:
+    def __init__(self, calls: Counter):
+        self.calls = calls
+        self.latest_sprints: list[Sprint] = []
+
+    async def fetch(self) -> SprintView:
+        sprint = Sprint(1, "Sprint 42", "active", datetime.now(timezone.utc) + timedelta(days=3))
+        issues = [Issue(key, f"Work on {key}", "In Progress", "indeterminate", "Story", None, None, (sprint,))
+                  for key in (*LINK_TREES, "DEMO-3")]  # DEMO-3 has no worktree, session, container or review
+        return SprintView([SprintGroup(sprint, issues, {"new": 0, "indeterminate": 3, "done": 0}, None, None)])
+
+
+def marked(app: GlanceApp, panel: str) -> list[str]:
+    """The body lines of `panel` that carry the link marker."""
+    return [line for line in body(app, panel).split("\n") if line.startswith(render.LINK_MARK)]
+
+
+async def link_settle(pilot, app: GlanceApp) -> None:
+    await settle(pilot, lambda: all(k in body(app, p) for k, p in (
+        ("DEMO-2", "sprint"), ("#2", "reviews"), ("sess-2", "sessions"), ("web-2", "containers"),
+        ("DEMO-2-work", "worktrees"))) and app._index.of_session)
+
+
+async def test_app_sprint_selection_marks_linked_rows():
+    app = link_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await link_settle(pilot, app)
+        assert app._selected == "DEMO-1"
+        await pilot.pause(0.05)
+        for panel, needle in (("worktrees", "DEMO-1-work"), ("sessions", "sess-1"), ("containers", "web-1"),
+                              ("reviews", "#1")):
+            rows = marked(app, panel)
+            assert len(rows) == 1 and needle in rows[0], (panel, rows)
+        assert marked(app, "sprint") == []  # the selected row is not marked in its own panel
+        app.move_selection(1, "sprint")
+        await pilot.pause(0.05)
+        assert app._selected == "DEMO-2"
+        for panel, needle in (("worktrees", "DEMO-2-work"), ("sessions", "sess-2"), ("containers", "web-2"),
+                              ("reviews", "#2")):
+            rows = marked(app, panel)
+            assert len(rows) == 1 and needle in rows[0], (panel, rows)
+
+
+async def test_app_selected_session_marks_its_sprint_row():
+    app = link_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await link_settle(pilot, app)
+        app.panel("sessions").focus()
+        await pilot.pause(0.05)
+        app._session_sel = "s2"
+        app.move_selection(0, "sessions")
+        await pilot.pause(0.05)
+        rows = marked(app, "sprint")
+        assert len(rows) == 1 and "DEMO-2" in rows[0]
+        assert marked(app, "worktrees") == []  # the reverse direction marks the sprint row alone
+
+
+async def test_app_selected_container_marks_its_sprint_row():
+    app = link_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await link_settle(pilot, app)
+        app.panel("containers").focus()
+        await pilot.pause(0.05)
+        app._ctr_sel = ("ctr", "podman", "2" * 64)
+        app.move_selection(0, "containers")
+        await pilot.pause(0.05)
+        rows = marked(app, "sprint")
+        assert len(rows) == 1 and "DEMO-2" in rows[0]
+
+
+async def test_app_moving_to_an_unlinked_ticket_clears_every_mark():
+    app = link_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await link_settle(pilot, app)
+        await pilot.pause(0.05)
+        assert all(marked(app, p) for p in ("worktrees", "sessions", "containers", "reviews"))
+        app.move_selection(2, "sprint")  # DEMO-3: nothing links to it
+        assert app._selected == "DEMO-3"
+        await pilot.pause(0.05)
+        assert all(marked(app, p) == [] for p in ("worktrees", "sessions", "containers", "reviews", "sprint"))
+
+
+async def test_app_containers_table_does_not_shift_between_tickets():
+    app = link_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await link_settle(pilot, app)
+        await pilot.pause(0.05)
+        first = body(app, "containers")
+        app.move_selection(2, "sprint")
+        assert app._selected == "DEMO-3"
+        await pilot.pause(0.05)
+        unlinked = body(app, "containers")
+        assert first != unlinked
+        strip = lambda text: [line[2:] for line in text.split("\n")]  # noqa: E731
+        assert strip(first) == strip(unlinked)
+        assert all(line.startswith("  ") for line in unlinked.split("\n") if line)
+
+
+async def test_app_stale_sprint_marker_cleared_when_selection_reset_by_refresh():
+    app = link_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await link_settle(pilot, app)
+        app.panel("sessions").focus()
+        await pilot.pause(0.05)
+        app._session_sel = "s2"
+        app.move_selection(0, "sessions")
+        await pilot.pause(0.05)
+        assert "DEMO-2" in marked(app, "sprint")[0]
+        # A refresh drops s2: the selection resets to the first session, and the sprint marker follows it.
+        view = app._snaps["sessions"].data
+        gone = dataclasses.replace(view, rows=[r for r in view.rows if r.session.session_id != "s2"])
+        app._on_snapshot("sessions", dataclasses.replace(app._snaps["sessions"], data=gone))
+        await pilot.pause(0.05)
+        assert app._session_sel == "s1"
+        rows = marked(app, "sprint")
+        assert len(rows) == 1 and "DEMO-1" in rows[0]
+
+
+# ---- G: clean up merged tickets (worktrees pane)
+
+from glance.cleanmodal import CleanupPicker  # noqa: E402
+from glance.config import SprintFlagsConfig  # noqa: E402
+from glance.sprint_flags import PullRequest, TicketPrs  # noqa: E402
+
+CLEAN_ROOT = "/Users/example/repos/shop"
+CLEAN_TREES = {"DEMO-1": f"{CLEAN_ROOT}/.claude/worktrees/demo-1", "DEMO-2": f"{CLEAN_ROOT}/.claude/worktrees/demo-2"}
+CLEAN_STATUS = ("status", "--porcelain", "--ignored", "--untracked-files=normal")
+CLEAN_PRS = [PullRequest("example-workspace/shop", 412, "DEMO-1-fix", "Fix the login redirect", "MERGED"),
+             PullRequest("example-workspace/shop", 413, "DEMO-2-add", "Add export button", "MERGED")]
+CLEAN_CTR = Container("shop-demo-1", "img", "running", "Up 2h", (), None, 1.0, 1.0, "docker", "e" * 64,
+                      wt_service="shop", wt_worktree=CLEAN_TREES["DEMO-1"])
+CLEAN_SESSION = Session("s-clean", "shop-demo-1", "interactive", "idle", CLEAN_TREES["DEMO-1"] + "/src", None, 4242)
+
+
+def remove_tail(key: str) -> tuple[str, ...]:
+    return ("worktree", "remove", "--", CLEAN_TREES[key])
+
+
+class CleanPrs:
+    """The ticket_prs source: answers with `prs`, raises `error`, or (gate set) never answers."""
+
+    def __init__(self, prs=(), error: Exception | None = None, gate: asyncio.Event | None = None):
+        self.prs, self.error, self.gate = tuple(prs), error, gate
+
+    async def fetch(self, keys: list[str]) -> TicketPrs:
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.error is not None:
+            raise self.error
+        return TicketPrs(frozenset(keys), self.prs)
+
+
+class OrderGit(FakeGit):
+    def __init__(self, order: list, app_ref: list, responses):
+        super().__init__(responses)
+        self.order, self.app_ref = order, app_ref
+
+    async def __call__(self, argv: list[str], timeout: float, **kwargs) -> Completed:
+        if tuple(argv[3:5]) == ("worktree", "remove"):
+            self.order.append(("worktree", argv[-1], self.app_ref[0]._action_running))
+        return await super().__call__(argv, timeout, **kwargs)
+
+
+class AgentsRunner:
+    """`claude agents --json` lists the live sessions; anything else succeeds silently."""
+
+    def __init__(self, live: list[Session]):
+        self.live = live
+        self.calls: list[list[str]] = []
+
+    async def __call__(self, argv, timeout):
+        self.calls.append(list(argv))
+        if argv[:2] == ["claude", "agents"]:
+            rows = [{"sessionId": s.session_id, "pid": s.pid, "kind": s.kind} for s in self.live]
+            return Completed(0, _json.dumps(rows), "")
+        return Completed(0, "", "")
+
+
+def cleanup_app(*, prs=CLEAN_PRS, ticket_prs=None, flags: bool = True, status=None, ctr_rc=None,
+                session: Session = CLEAN_SESSION, engines=None, containers_off: bool = False, live=None,
+                git_responses=None):
+    """Two merged tickets with a worktree each; DEMO-1 also has a wt-serve container and an idle session.
+
+    Returns the app, the notes, the ordered record of every step run, and the git fake.
+    """
+    calls = Counter()
+    srcs = sources6(calls, sprint=FakeSprint(calls))
+    cfg = dataclasses.replace(config6(JIRA), sprint_flags=SprintFlagsConfig() if flags else None)
+
+    async def worktrees(untracked: bool) -> list[RepoTrees]:
+        main = Worktree(CLEAN_ROOT, "abc", "main", False, False, None, None)
+        rows = [TreeRow(main, TreeStatus(0, 0, 0), None)]
+        rows += [TreeRow(Worktree(path, "def", f"{key}-{'fix' if key == 'DEMO-1' else 'add'}", False, False, None,
+                                  None), TreeStatus(0, 0, 0), None) for key, path in CLEAN_TREES.items()]
+        return [RepoTrees(CLEAN_ROOT, rows, None)]
+
+    async def sessions() -> SessionsView:
+        return SessionsView([SessionRow(session, "DEMO-1")], None)
+
+    async def containers() -> list[EngineList]:
+        return engines if engines is not None else [EngineList("podman", [], None),
+                                                    EngineList("docker", [CLEAN_CTR], None)]
+
+    srcs.worktrees, srcs.sessions, srcs.containers = worktrees, sessions, None if containers_off else containers
+    srcs.ticket_prs = ticket_prs if ticket_prs is not None else CleanPrs(prs)
+    order: list = []
+    app_ref: list = []
+    responses = {CLEAN_STATUS: status if status is not None else ok(""),
+                 remove_tail("DEMO-1"): ok(), remove_tail("DEMO-2"): ok(), **(git_responses or {})}
+    git = OrderGit(order, app_ref, responses)
+    srcs.git = git
+    srcs.sessionops = AgentsRunner([session] if live is None else live)
+    app = GlanceApp(cfg, sources=srcs)
+    app_ref.append(app)
+    notes: list[str] = []
+    app.notify = lambda message, **kw: notes.append(str(message))
+    app.kill = lambda pid, sig: order.append(("kill", pid, app._action_running))
+
+    async def container_op(op, row):
+        order.append(("container", op, row.name, app._action_running))
+        return (ctr_rc or {}).get(row.name, 0)
+
+    app._container_op_steps = container_op
+    return app, notes, order, git
+
+
+def clean_ready(app: GlanceApp):
+    return lambda: (app._snaps["ticket_prs"].data is not None and app._snaps["sessions"].data is not None
+                    and (app._snaps["containers"].data is not None or not app.sources.containers)
+                    and app._index.of_worktree)
+
+
+async def press_G(pilot, app: GlanceApp) -> None:
+    await focus_trees(pilot, app)
+    await pilot.press("G")
+
+
+async def test_G_with_swimlanes_off():
+    app, notes, order, git = cleanup_app(flags=False)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, lambda: app._index.of_worktree)
+        await press_G(pilot, app)
+        await settle(pilot, lambda: notes)
+        assert notes == ["needs the PR check ([sprint_flags]) on"]
+        assert not isinstance(app.screen, CleanupPicker) and git.calls == []
+
+
+async def test_G_with_pr_poll_error_offers_nothing():
+    app, notes, order, git = cleanup_app(ticket_prs=CleanPrs(error=SourceError("bitbucket: HTTP 503")))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, lambda: app._snaps["ticket_prs"].error is not None)
+        await press_G(pilot, app)
+        await settle(pilot, lambda: notes)
+        assert notes == ["PR state unknown: bitbucket: HTTP 503"]
+        assert not isinstance(app.screen, CleanupPicker) and git.calls == []
+
+
+async def test_G_before_first_pr_poll():
+    app, notes, order, git = cleanup_app(ticket_prs=CleanPrs(gate=asyncio.Event()))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, lambda: app._index.of_worktree)
+        await press_G(pilot, app)
+        await settle(pilot, lambda: notes)
+        assert notes == ["PR state not loaded yet"]
+        assert not isinstance(app.screen, CleanupPicker) and git.calls == []
+
+
+async def test_G_nothing_to_clean():
+    open_prs = [dataclasses.replace(pr, state="OPEN") for pr in CLEAN_PRS]
+    app, notes, order, git = cleanup_app(prs=open_prs)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: notes)
+        assert notes == ["no merged tickets with worktrees"]
+        assert not isinstance(app.screen, CleanupPicker) and git.calls == []
+        assert app._action_running is None
+
+
+async def test_G_picker_then_confirm_lists_exact_steps_and_ignored():
+    ignored = ok("!! node_modules/\n!! .claude/\n!! vendor/\n!! .env.local\n")
+    app, notes, order, git = cleanup_app(status=ignored)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        lines = app.screen.lines()
+        assert lines[0].startswith("DEMO-1") and "PR #412 merged" in lines[0]
+        assert any("[x]" in line and "shop-demo-1" in line and "container" in line for line in lines)
+        assert any("[x]" in line and "kill session shop-demo-1" in line for line in lines)
+        assert any("[x]" in line and "demo-2" in line for line in lines)
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert app.screen._title == "clean up"
+        body_text = app.screen._body
+        for argv_text in (f"wt-serve down shop {CLEAN_TREES['DEMO-1']}",
+                          "kill session shop-demo-1 (pid 4242)",
+                          f"git -C {CLEAN_ROOT} worktree remove -- {CLEAN_TREES['DEMO-1']}",
+                          f"git -C {CLEAN_ROOT} worktree remove -- {CLEAN_TREES['DEMO-2']}"):
+            assert argv_text in body_text
+        also = [line for line in body_text.split("\n") if "also deleted" in line]
+        assert len(also) == 2
+        assert also[0].index(".claude/") < also[0].index(".env.local") < also[0].index("node_modules/")
+        await pilot.press("enter")  # enter never confirms a cleanup: it answers no
+        await settle(pilot, lambda: app._action_running is None)
+        assert order == []
+        assert not any(t[:2] == ("worktree", "remove") for t in git.tails())
+        assert "cancelled" in notes
+
+
+async def test_G_picker_escape_runs_nothing():
+    app, notes, order, git = cleanup_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("escape")
+        await settle(pilot, lambda: app._action_running is None)
+        assert order == [] and not isinstance(app.screen, ConfirmScreen)
+
+
+async def test_G_picker_untick_container_unticks_its_worktree():
+    """Removing a worktree under a live wt-serve container would orphan its stubs: the two go together."""
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        picker = app.screen
+        assert "container" in picker.lines()[1]
+        await pilot.press("down")  # the container row
+        await pilot.press("space")
+        lines = picker.lines()
+        assert "[ ]" in lines[1] and "[x]" in lines[2] and "[ ]" in lines[3]  # container off, session on, tree off
+        await pilot.press("down", "down", "space")  # tick the worktree again: its container comes back with it
+        lines = picker.lines()
+        assert all("[x]" in line for line in lines[1:4])
+
+
+async def test_G_blocked_steps_show_and_cannot_be_ticked():
+    """A busy session blocks itself and its worktree; the container may still go."""
+    busy = dataclasses.replace(CLEAN_SESSION, activity="busy")
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1], session=busy)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        picker = app.screen
+        lines = picker.lines()
+        assert "[x]" in lines[1]
+        assert "⚠" in lines[2] and "session busy" in lines[2]
+        assert "⚠" in lines[3] and "session busy in worktree" in lines[3]
+        await pilot.press("down", "down", "space", "down", "space")
+        assert picker.lines() == lines
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        body_text = app.screen._body
+        assert "wt-serve down" in body_text and "kill session" not in body_text and "worktree remove" not in body_text
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert [o[0] for o in order] == ["container"] and notes[-1] == "cleaned 1 ticket"
+
+
+async def test_cleanup_runs_in_order():
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and "cleaned 1 ticket" in notes)
+        assert order == [
+            ("container", "rm", "shop-demo-1", "clean up merged"),
+            ("kill", 4242, "clean up merged"),
+            ("worktree", CLEAN_TREES["DEMO-1"], "clean up merged"),
+        ]
+        assert notes[-1] == "cleaned 1 ticket"
+        assert not any("--force" in argv for argv, _, _ in git.calls)
+
+
+async def test_cleanup_container_failure_keeps_worktree():
+    app, notes, order, git = cleanup_app(ctr_rc={"shop-demo-1": 1})
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert order == [
+            ("container", "rm", "shop-demo-1", "clean up merged"),
+            ("worktree", CLEAN_TREES["DEMO-2"], "clean up merged"),
+        ]
+        assert notes[-1] == "cleaned 1 ticket · 1 failed"
+        assert any(n.startswith("DEMO-1:") and "shop-demo-1" in n and "worktree kept" in n for n in notes)
+
+
+async def test_cleanup_rechecks_dirty_at_run_time():
+    dirty = [ok(""), ok("1 .M N... 100644 100644 100644 aaa bbb src/a.py\n")]
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[1:], status=dirty)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert order == []
+        assert not any(t[:2] == ("worktree", "remove") for t in git.tails())
+        assert any(n.startswith("DEMO-2 skipped") and "demo-2" in n and "1 changed" in n for n in notes)
+        assert notes[-1] == "cleaned 0 tickets · 1 skipped"
+
+
+async def test_cleanup_session_busy_at_run_time_keeps_it_and_its_worktree():
+    """The plan saw the session idle; by the time the job runs it is busy. Its kill and its worktree are skipped."""
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        busy = dataclasses.replace(CLEAN_SESSION, activity="busy")
+        app._on_snapshot("sessions", dataclasses.replace(app._snaps["sessions"],
+                                                         data=SessionsView([SessionRow(busy, "DEMO-1")], None)))
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert [o[0] for o in order] == ["container"]
+        assert notes[-1] == "cleaned 0 tickets · 1 partly cleaned"
+        assert any(n.startswith("DEMO-1 skipped kill session shop-demo-1") and "busy" in n for n in notes)
+        assert any(n.startswith("DEMO-1 skipped remove worktree demo-1") for n in notes)
+
+
+async def test_cleanup_busy_slot():
+    app, notes, order, git = cleanup_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        app._action_running = "pull shop"
+        await press_G(pilot, app)
+        await settle(pilot, lambda: notes)
+        assert notes == ["busy: pull shop"]
+        assert not isinstance(app.screen, CleanupPicker) and git.calls == []
+
+
+async def run_cleanup(pilot, app: GlanceApp, notes: list[str]) -> None:
+    """G, enter on the picker, y on the confirm; wait for the summary."""
+    await press_G(pilot, app)
+    await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+    await pilot.press("enter")
+    await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+    await pilot.press("y")
+    await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+
+
+async def test_cleanup_engine_error_blocks_every_worktree():
+    """docker's list failed: a wt-serve container there would be invisible, so no worktree may go."""
+    engines = [EngineList("podman", [], None), EngineList("docker", [], "docker is not running")]
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[1:], engines=engines)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        lines = app.screen.lines()
+        assert "⚠" in lines[1] and "container list unknown (docker: docker is not running)" in lines[1]
+        await pilot.press("down", "space", "enter")
+        await settle(pilot, lambda: app._action_running is None)
+        assert "nothing ticked; nothing cleaned" in notes
+        assert order == [] and not any(t[:2] == ("worktree", "remove") for t in git.tails())
+
+
+async def test_cleanup_container_snapshot_error_blocks_worktrees_but_not_the_rest():
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        app._on_snapshot("containers", dataclasses.replace(app._snaps["containers"], error="podman: timed out"))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        lines = app.screen.lines()
+        assert "[x]" in lines[1] and "[x]" in lines[2]  # the container and the session still go
+        assert "⚠" in lines[3] and "container list unknown (podman: timed out)" in lines[3]
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert "worktree remove" not in app.screen._body
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert [o[0] for o in order] == ["container", "kill"]
+        assert not any(t[:2] == ("worktree", "remove") for t in git.tails())
+        assert notes[-1] == "cleaned 1 ticket"
+
+
+async def test_cleanup_container_error_at_run_time_keeps_the_worktree():
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[1:])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        lists = [EngineList("podman", [], None), EngineList("docker", [], "docker is not running")]
+        app._on_snapshot("containers", dataclasses.replace(app._snaps["containers"], data=lists))
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert not any(t[:2] == ("worktree", "remove") for t in git.tails())
+        assert any(n.startswith("DEMO-2 skipped remove worktree demo-2: container list unknown") for n in notes)
+        assert notes[-1] == "cleaned 0 tickets · 1 skipped"
+
+
+async def test_cleanup_session_error_at_run_time_keeps_the_worktree():
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[1:])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        app._on_snapshot("sessions", dataclasses.replace(app._snaps["sessions"], error="claude agents failed"))
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert not any(t[:2] == ("worktree", "remove") for t in git.tails())
+        assert any("session list unknown: claude agents failed" in n for n in notes)
+        assert notes[-1] == "cleaned 0 tickets · 1 skipped"
+
+
+async def test_cleanup_with_containers_off_warns_in_the_confirm():
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[1:], containers_off=True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert "⚠ containers not checked (containers off)" in app.screen._body.split("\n")
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert order == [("worktree", CLEAN_TREES["DEMO-2"], "clean up merged")]
+        assert notes[-1] == "cleaned 1 ticket"
+
+
+async def test_cleanup_container_op_not_run_stops_the_ticket():
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1], ctr_rc={"shop-demo-1": None})
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await run_cleanup(pilot, app, notes)
+        assert [o[0] for o in order] == ["container"]
+        assert any(n == "DEMO-1: remove container shop-demo-1 failed: did not run; worktree kept" for n in notes)
+        assert notes[-1] == "cleaned 0 tickets · 1 failed"
+
+
+async def test_cleanup_kill_failure_keeps_the_worktree():
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1], live=[])  # the session ended since the list
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await run_cleanup(pilot, app, notes)
+        assert [o[0] for o in order] == ["container"]
+        assert not any(t[:2] == ("worktree", "remove") for t in git.tails())
+        assert any(n.startswith("DEMO-1: kill session shop-demo-1 failed:") and n.endswith("worktree kept")
+                   for n in notes)
+        assert notes[-1] == "cleaned 0 tickets · 1 partly cleaned"
+
+
+async def test_cleanup_worktree_remove_failure_is_reported():
+    refused = Completed(128, "", "fatal: '/Users/example/x' contains modified or untracked files, use --force\n")
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1], git_responses={remove_tail("DEMO-1"): refused})
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await run_cleanup(pilot, app, notes)
+        assert [o[0] for o in order] == ["container", "kill", "worktree"]
+        assert any(n.startswith("DEMO-1: remove worktree demo-1 failed:") and "modified or untracked" in n
+                   for n in notes)
+        assert notes[-1] == "cleaned 0 tickets · 1 partly cleaned"
+        assert not any("--force" in argv[:-1] for argv, _, _ in git.calls)
+
+
+async def test_G_with_worktree_poll_error_offers_nothing():
+    app, notes, order, git = cleanup_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        app._on_snapshot("trees_full", dataclasses.replace(app._tree_snaps["trees_full"], error="git timed out",
+                                                           fetched_at=10**12))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: notes)
+        assert notes == ["worktree list unknown: git timed out"]
+        assert not isinstance(app.screen, CleanupPicker) and git.calls == []
+        assert app._action_running is None
+
+
+async def test_cleanup_worktree_poll_error_at_run_time_skips_the_ticket():
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        app._on_snapshot("trees_full", dataclasses.replace(app._tree_snaps["trees_full"], error="git timed out",
+                                                           fetched_at=10**12))
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert order == []
+        assert "DEMO-1 skipped: worktree list unknown: git timed out" in notes
+        assert notes[-1] == "cleaned 0 tickets · 1 skipped"
+
+
+async def test_cleanup_session_that_ended_on_its_own_counts_as_done():
+    app, notes, order, git = cleanup_app(prs=CLEAN_PRS[:1])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await press_G(pilot, app)
+        await settle(pilot, lambda: isinstance(app.screen, CleanupPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        app._on_snapshot("sessions", dataclasses.replace(app._snaps["sessions"], data=SessionsView([], None)))
+        await pilot.press("y")
+        await settle(pilot, lambda: app._action_running is None and any(n.startswith("cleaned") for n in notes))
+        assert [o[0] for o in order] == ["container", "worktree"]  # no kill
+        assert notes[-1] == "cleaned 1 ticket"
+
+
+async def test_new_worktree_branch_key_fetches_pr_state_once():
+    """A worktree branch for a ticket the PR poll hasn't asked about wakes the poll early, once per new key set."""
+    app, notes, order, git = cleanup_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        woken: list[tuple[str, bool]] = []
+        app._wake = lambda name, force=False: woken.append((name, force))
+        trees = app._tree_snaps["trees_full"]
+        repo = trees.data[0]
+        extra = TreeRow(Worktree("/Users/example/shop-demo-7", "fed", "DEMO-7-new", False, False, None, None),
+                        TreeStatus(0, 0, 0), None)
+        grown = dataclasses.replace(trees, data=[dataclasses.replace(repo, rows=[*repo.rows, extra])])
+        app._on_snapshot("trees_full", trees)
+        assert woken == []  # every key already polled
+        app._on_snapshot("trees_full", grown)
+        app._on_snapshot("trees_fast", grown)
+        assert woken == [("ticket_prs", True)]
+
+
+async def test_cleanup_unexpected_error_still_reports_what_ran():
+    app, notes, order, git = cleanup_app()
+    real = app._cleanup_ticket
+    seen: list[str] = []
+
+    async def flaky(ticket, *args):
+        seen.append(ticket.key)
+        if len(seen) > 1:
+            raise RuntimeError("boom")
+        return await real(ticket, *args)
+
+    app._cleanup_ticket = flaky
+    async with app.run_test(size=(160, 50)) as pilot:
+        await settle(pilot, clean_ready(app))
+        await run_cleanup(pilot, app, notes)
+        await settle(pilot, lambda: any(n.startswith("internal error") for n in notes))
+        assert "cleaned 1 ticket · stopped with 1 not done" in notes
+        assert "internal error: RuntimeError" in notes

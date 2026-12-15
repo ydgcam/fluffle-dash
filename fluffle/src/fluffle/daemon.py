@@ -38,6 +38,8 @@ TURN_STATUSES = ("busy", "idle")  # listing statuses whose changes the digest re
 COURIER_DELAY = 10.0  # seconds a message waits before the courier may carry it
 COURIER_TIMEOUT = 180.0
 COURIER_MODEL = "haiku"  # a cheap relay
+COURIER_RETRY_MIN = 30.0  # seconds before retrying a session after a failed courier run; doubles per failure
+COURIER_RETRY_MAX = 300.0  # cap on that backoff
 SYSTEM_SENDER = "fluffled"
 OPERATOR_SENDER = "operator"  # messages the operator sends from the switchboard
 # Fixed non-session sender ids stored on messages; no session may take one.
@@ -141,6 +143,22 @@ def reads_like_request(body: str) -> bool:
     """Classify the text the recipient will actually get: framing drops
     hidden characters, so they must not split words the classifier looks for."""
     return looks_like_request(unicodedata.normalize("NFKC", strip_hidden(body)[0]))
+
+
+def wake_text(count: int) -> str:
+    """What the courier sends: a fixed wake line with only a count in it. The mail itself stays pending for the
+    hook to deliver in the woken turn, so no peer text passes through the courier's model, and the text is short
+    enough to copy verbatim (a long digest once made every verbatim copy fail and blocked the whole queue)."""
+    noun = "message" if count == 1 else "messages"
+    return (f"[fluffle] {count} new fluffle {noun} waiting for you. They are delivered when this turn ends: "
+            f"reply in one line and end the turn.")
+
+
+def courier_retry_delay(previous: float | None) -> float:
+    """Backoff before the next courier attempt to a session whose last attempt failed."""
+    if previous is None:
+        return COURIER_RETRY_MIN
+    return min(previous * 2, COURIER_RETRY_MAX)
 
 
 def courier_settings(expect_path: str) -> str:
@@ -271,8 +289,9 @@ class Fluffled:
         self.sessions_at = float("-inf")  # time.monotonic() of that listing
         self._listing: asyncio.Future | None = None  # a session op's refresh in flight
         self._listing_running = False  # that refresh has begun listing
-        self.inflight: set[int] = set()  # message ids handed to a running courier
         self.couriering: set[str] = set()
+        self.woken: dict[str, int] = {}  # sid -> newest message id its last successful wake covered
+        self.courier_backoff: dict[str, tuple[float, float]] = {}  # sid -> (retry at, delay) after a failed wake
         self.carriers: dict[str, asyncio.Task] = {}  # sid -> its running courier task
         self.paused = False  # fluffle turned off; periodic work skipped
         self.delegate = False  # the Big Bun may decide held requests (#15); never persisted
@@ -386,11 +405,8 @@ class Fluffled:
         """Can receive mail: an active member, or the Big Bun."""
         return bool(self._active(sid)) or self._is_bigbun(sid)
 
-    def _undelivered(self, sid: str) -> list[Message]:
-        return self.store.pending_to(sid) if self._is_bigbun(sid) else self.store.pending_for(sid)
-
     def _pending(self, sid: str) -> list[Message]:
-        return [m for m in self._undelivered(sid) if m.id not in self.inflight]
+        return self.store.pending_to(sid) if self._is_bigbun(sid) else self.store.pending_for(sid)
 
     def _mail_sids(self) -> list[str]:
         """Sessions fluffled delivers to: present members, the Big Bun, and any
@@ -457,7 +473,8 @@ class Fluffled:
         write_atomic(paths.count_file(), f"{self.store.waiting_count()}\n")
 
     def _stop_courier(self, sid: str) -> None:
-        """Cancel a courier still carrying mail to `sid` (run_courier kills its process)."""
+        """Cancel a courier still waking `sid` (run_courier kills its process), and forget its backoff."""
+        self.courier_backoff.pop(sid, None)
         task = self.carriers.get(sid)
         if task is not None:
             task.cancel()
@@ -623,7 +640,8 @@ class Fluffled:
         }
 
     def op_roster(self, req):
-        """Slim fluffle membership for read-only dashboards: live fluffles, live members, Big Bun."""
+        """Slim fluffle membership for read-only dashboards: live fluffles, live members, Big Bun, and how many
+        messages are held for the operator (a count only: no bodies)."""
         fluffles = self.store.fluffles()
         return {
             "fluffles": [{"id": c.id, "name": c.name} for c in fluffles],
@@ -631,6 +649,7 @@ class Fluffled:
                          "away": m.away is not None}
                         for c in fluffles for m in self.store.members(c.id)],
             "bigbun": self.store.bigbun(),
+            "held": len(self.store.held()),
         }
 
     def op_bigbun_overview(self, req):
@@ -1267,7 +1286,12 @@ class Fluffled:
             if not isinstance(name, str) or not name or names[name] != 1:
                 continue
             msgs = self._pending(sid)
-            if not msgs or now - msgs[0].created <= COURIER_DELAY:
+            # Wake once per batch of new mail: mail already covered by a wake waits for the hook.
+            fresh = [m for m in msgs if m.id > self.woken.get(sid, 0)]
+            if not fresh or now - fresh[0].created <= COURIER_DELAY:
+                continue
+            retry_at = self.courier_backoff.get(sid, (0.0, 0.0))[0]
+            if now < retry_at:
                 continue
             task = asyncio.create_task(self._carry(sid, name, msgs))
             self._tasks.add(task)
@@ -1277,20 +1301,20 @@ class Fluffled:
                                    if self.carriers.get(sid) is t else None)
 
     async def _carry(self, sid: str, name: str, msgs: list[Message]) -> None:
-        ids = [m.id for m in msgs]
+        """Wake an idle session about `msgs`. The mail stays pending: the woken turn's hook delivers it."""
+        newest = max(m.id for m in msgs)
         self.couriering.add(sid)
-        self.inflight.update(ids)
         try:
-            await self.courier(name, "\n\n".join(self._frame(m) for m in msgs))
+            await self.courier(name, wake_text(len(msgs)))
         except Exception as e:
-            print(f"fluffled: courier to {name} failed: {e}", file=sys.stderr)
+            delay = courier_retry_delay(self.courier_backoff.get(sid, (0.0, None))[1])
+            self.courier_backoff[sid] = (time.time() + delay, delay)
+            print(f"fluffled: courier to {name} failed: {e}; retrying in {delay:.0f}s", file=sys.stderr)
         else:
-            still = {m.id for m in self._undelivered(sid)}
-            self.store.mark_delivered([i for i in ids if i in still])
+            self.woken[sid] = max(newest, self.woken.get(sid, 0))
+            self.courier_backoff.pop(sid, None)
         finally:
-            self.inflight.difference_update(ids)
             self.couriering.discard(sid)
-            self._wake(sid)  # a waiter that arrived mid-run saw nothing; let it retry
 
     def _digest_pending(self) -> bool:
         """True while the last digest fluffled queued is still undelivered. A Big Bun

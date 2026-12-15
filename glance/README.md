@@ -7,9 +7,11 @@ An always-on terminal dashboard for a developer's day, built for a tmux pane nex
 | 1 | sprint | your Jira issues in the open sprint, with their branches, PRs and a swimlane check |
 | 2 | reviews | Bitbucket pull requests: yours, and those waiting on your review |
 | 3 | available | unassigned issues you could pick up |
-| 4 | sessions | running Claude Code sessions, and their fluffle membership if you use fluffle |
+| 4 | sessions | running Claude Code sessions, the ticket each one is on, and their fluffle membership if you use fluffle |
 | 5 | worktrees | your local repos and worktrees: branch, dirty state, ahead/behind |
 | 6 | containers | Docker and Podman containers and compose stacks, with disk use |
+
+Rows are linked by the ticket key in their branch name: select a sprint issue and its worktree, PR, sessions and wt-serve container are marked in the other panels. The key bar shows what needs you: sessions waiting at a prompt, fluffle requests held for your approval, and news on your PRs.
 
 From any row, glance can start a Claude session on it in a new tmux pane. For example, `t` on a sprint issue runs `/start-ticket KEY`. Every launch, Jira write and git action asks you to confirm first.
 
@@ -28,7 +30,7 @@ glance supports **Jira Cloud** and **Bitbucket Cloud**. Every panel is optional:
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.1.3#subdirectory=glance"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.2.0#subdirectory=glance"
 ```
 
 This also installs fluffle. Upgrade by installing a newer tag with `--force`.
@@ -81,10 +83,14 @@ Press `?` in glance for the full list.
 | `a` / `v` (reviews) | pr-assist on your PR / review someone else's |
 | `i` | peek: the issue's description or the PR's comments (`e` in a description edits it in `$EDITOR`) |
 | `m` | move the issue to another status |
-| `e` / `A` / `C` (reviews) | edit reviewers / approve / request changes |
+| `e` / `A` / `C` (reviews) | edit reviewers (any open PR) / approve / request changes |
 | `c` / `p` / `P` / `g` (worktrees) | checkout / pull / push / delete local branches whose upstream is gone |
+| `G` (worktrees) | clean up merged tickets: remove the wt-serve container, kill idle sessions, remove the worktree (one confirm) |
 | `enter` / `x` (sessions) | go to / kill a session |
 | `D` / `U` / `b` / `B` / `x` (containers) | down / up / build / build no-cache / prune |
+| `D` / `U` / `S` / `X` (containers outside a compose stack) | stop / start / restart / remove |
+| `l` / `e` / `o` (containers) | logs (`r` reload, `f` follow) / shell in a new tmux window / open the served URL |
+| `!` | what needs you; `enter` goes there |
 | `n` / `o` / `r` / `R` / `q` | new ticket / open in browser / refresh / refresh all / quit |
 
 ## Launch shortcuts
@@ -120,6 +126,7 @@ review = "/review-pr {url}"
 | `[sprint_flags]` | the swimlane check's column names |
 | `[project_repos]` | Jira project key → repo name, for grouping and for where launches start |
 | `[launch]` | the launch shortcuts' prompts (above) |
+| `[needs]` | which sources the "need you" badge counts (sessions, fluffle, prs) and whether it rings the bell |
 
 Unknown keys produce a warning, shown in glance and by doctor. A malformed file is an error that names the line.
 
@@ -128,7 +135,7 @@ Unknown keys produce a warning, shown in glance and by doctor. A malformed file 
 | Path | What |
 |---|---|
 | `~/.config/glance/glance.toml` | config |
-| `~/.local/state/glance/` | drafts (new tickets, description edits), the container action log, debug log (`GLANCE_DEBUG=1`, redacted) |
+| `~/.local/state/glance/` | drafts (new tickets, description edits), the container action log, seen PRs for the "need you" badge (`seen.json`), debug log (`GLANCE_DEBUG=1`, redacted) |
 
 ## Troubleshooting
 

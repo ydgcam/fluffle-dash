@@ -198,6 +198,7 @@ class WorktreesPanel(SelectPanel):
         Binding("p", "git('pull')", "pull", show=False),
         Binding("P", "git('push')", "push", show=False),
         Binding("g", "git('clean')", "gitclean", show=False),
+        Binding("G", "app.cleanup", "cleanup merged", show=False),
     ]
 
     def action_git(self, kind: str) -> None:
@@ -217,15 +218,25 @@ class SessionsPanel(SelectPanel):
 
 
 class ContainersPanel(SelectPanel):
-    """The containers panel: ↑↓ move the selected stack or container; D, U, b and B run compose on it, x prunes."""
+    """The containers panel: ↑↓ move the selected stack or container; D, U, b and B run compose on it (on a container
+    outside any stack D stops it, U starts it, S restarts it and X removes it); x prunes. On a container, l shows its
+    logs, e opens a shell in it and o opens the URL it serves."""
 
     BINDINGS = [
         Binding("D", "container('down')", "down", show=False),
         Binding("U", "container('up')", "up", show=False),
+        Binding("S", "container('restart')", "restart", show=False),
         Binding("b", "container('build')", "build", show=False),
         Binding("B", "container('build_nc')", "build no-cache", show=False),
+        Binding("X", "container('rm')", "remove", show=False),
         Binding("x", "container('prune')", "prune", show=False),
+        Binding("l", "container_look('logs')", "logs", show=False),
+        Binding("e", "container_look('shell')", "shell", show=False),
+        Binding("o", "container_look('open')", "open", show=False),
     ]
 
     def action_container(self, kind: str) -> None:
         self.app.action_container(kind)
+
+    def action_container_look(self, kind: str) -> None:
+        self.app.action_container_look(kind)

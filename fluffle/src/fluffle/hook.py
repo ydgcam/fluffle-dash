@@ -1,6 +1,13 @@
-"""Claude Code hook side of fluffle: long-poll for messages (Stop) or drain them (PostToolUse/UserPromptSubmit)."""
+"""Claude Code hook side of fluffle: long-poll for messages (Stop) or drain them (PostToolUse/UserPromptSubmit).
+
+Inside tmux it also keeps the session's window option @claude_state current: "waiting" on Stop and Notification (a
+permission or idle prompt), "working" on PostToolUse and UserPromptSubmit, cleared on SessionEnd. glance's "needs
+you" badge reads it. claude-env's claude-tmux sets the same option with the same values, so both can run.
+"""
 import json
+import os
 import signal
+import subprocess
 import sys
 
 from . import client, compat
@@ -8,6 +15,9 @@ from . import client, compat
 # Below the 7200s hook timeout so we exit cleanly before Claude Code kills us; the next Stop re-arms.
 WAIT_SOCKET_TIMEOUT = 7000
 DRAIN_BUDGET = 1  # seconds; a hung fluffled costs a member at most this per tool call
+STATE_OPTION = "@claude_state"
+TMUX_TIMEOUT = 2
+EVENTS = ("stop", "drain", "notify", "end")
 
 
 class _Budget(Exception):
@@ -24,6 +34,24 @@ def _request(op: str, payload: dict) -> dict:
     if isinstance(mode, str) and mode:
         req["mode"] = mode
     return req
+
+
+def tmux_state(state: str | None, env=None, run=subprocess.run) -> None:
+    """Set this session's tmux window to `state` (waiting, working), or clear it (None). A no-op outside tmux; never
+    raises, so a missing or slow tmux never holds up the hook."""
+    env = os.environ if env is None else env
+    pane = env.get("TMUX_PANE")
+    if not env.get("TMUX") or not pane:
+        return
+    if state:
+        argv = ["tmux", "set-option", "-w", "-t", pane, STATE_OPTION, state]
+    else:
+        argv = ["tmux", "set-option", "-wu", "-t", pane, STATE_OPTION]
+    try:
+        run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=TMUX_TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _stop(payload: dict) -> int:
@@ -59,7 +87,7 @@ def _drain(payload: dict) -> int:
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     event = argv[0] if argv else ""
-    if event not in ("stop", "drain"):
+    if event not in EVENTS:
         return 0
     try:
         payload = json.load(sys.stdin)
@@ -67,7 +95,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if compat.hook_session_id(payload) is None:
         return 0
-    return _stop(payload) if event == "stop" else _drain(payload)
+    tmux_state({"stop": "waiting", "drain": "working", "notify": "waiting", "end": None}[event])
+    if event == "stop":
+        return _stop(payload)
+    if event == "drain":
+        return _drain(payload)
+    return 0
 
 
 if __name__ == "__main__":

@@ -69,7 +69,8 @@ def fluffle_commands(data):
             for g in groups for h in g["hooks"] if "fluffle-hook" in h["command"]}
 
 
-EXPECTED = {("Stop", f"{HOOK} stop"), ("PostToolUse", f"{HOOK} drain"), ("UserPromptSubmit", f"{HOOK} drain")}
+EXPECTED = {("Stop", f"{HOOK} stop"), ("PostToolUse", f"{HOOK} drain"), ("UserPromptSubmit", f"{HOOK} drain"),
+            ("Notification", f"{HOOK} notify"), ("SessionEnd", f"{HOOK} end")}
 
 
 # ---- fresh machine
@@ -128,7 +129,7 @@ def test_other_settings_and_hooks_are_kept_and_a_backup_is_made(home):
     assert code == 0, err
     data = settings(home)
     assert data["theme"] == "dark"
-    assert data["hooks"]["Notification"] == before["hooks"]["Notification"]
+    assert data["hooks"]["Notification"][0] == before["hooks"]["Notification"][0]  # ours is appended after it
     assert data["hooks"]["Stop"][0] == before["hooks"]["Stop"][0]
     assert fluffle_commands(data) == EXPECTED
     backups = list(path.parent.glob("settings.json.bak-*"))
@@ -149,11 +150,24 @@ def test_hooks_present_under_another_path_count(home):
     # A hook installed under any other path counts: never add a second copy.
     data = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook stop"}]}],
                       "PostToolUse": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook drain"}]}],
-                      "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'/x y/fluffle-hook' drain"}]}]}}
+                      "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'/x y/fluffle-hook' drain"}]}],
+                      "Notification": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook notify"}]}],
+                      "SessionEnd": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook end"}]}]}}
     (home / ".claude" / "settings.json").write_text(json.dumps(data))
     code, out, err, _ = run(home, "--print", claude=Claude(registered=True))
     assert "ok   hooks" in out
     assert "add  hook" not in out
+
+
+def test_an_older_setup_gains_only_the_tmux_state_hooks(home):
+    data = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook stop"}]}],
+                      "PostToolUse": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook drain"}]}],
+                      "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook drain"}]}]}}
+    (home / ".claude" / "settings.json").write_text(json.dumps(data))
+    code, out, err, _ = run(home, "--yes", claude=Claude(registered=True))
+    assert code == 0, err
+    added = fluffle_commands(settings(home)) - fluffle_commands(data)
+    assert added == {("Notification", f"{HOOK} notify"), ("SessionEnd", f"{HOOK} end")}
 
 
 def test_only_missing_events_are_added(home):
@@ -162,7 +176,8 @@ def test_only_missing_events_are_added(home):
     run(home, "--yes")
     cmds = fluffle_commands(settings(home))
     assert cmds == {("Stop", "~/bin/fluffle-hook stop"), ("PostToolUse", f"{HOOK} drain"),
-                    ("UserPromptSubmit", f"{HOOK} drain")}
+                    ("UserPromptSubmit", f"{HOOK} drain"), ("Notification", f"{HOOK} notify"),
+                    ("SessionEnd", f"{HOOK} end")}
 
 
 def test_unreadable_settings_are_never_overwritten(home):

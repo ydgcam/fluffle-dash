@@ -1,13 +1,17 @@
-"""PRs for the sprint's tickets, in every state, for the swimlane check.
+"""PRs for the sprint's tickets and worktree branches' tickets, in every state, for the swimlane check and cleanup.
 
-One query for the operator's own PRs across the workspace, then one per configured reviews repo for anyone's. Any
-failed call fails the whole fetch: a PR left out would read as "no PR" and give a false flag.
+Keys go in chunks; per chunk, one query for the operator's own PRs across the workspace, then one per configured
+reviews repo for anyone's. Any failed call fails the whole fetch: a PR left out would read as "no PR" and give a
+false flag.
 """
 
 from glance import debuglog
 from glance.bitbucket_api import UNEXPECTED, BitbucketClient, BitbucketError
 from glance.config import ReviewsConfig
 from glance.sprint_flags import PullRequest, TicketPrs
+
+
+KEY_CHUNK = 20  # keys per query, so the BBQL `q` stays short enough however many tickets there are
 
 
 def _text(obj, *path: str) -> str:
@@ -56,9 +60,13 @@ class TicketPrsSource:
         keys = sorted(set(keys))
         if not keys:
             return TicketPrs(frozenset(), ())
-        rows = await self._client.ticket_prs(keys, author=await self._whoami())
-        for repo in self._cfg.repos:
-            rows += await self._client.ticket_prs(keys, repo=repo)
+        me = await self._whoami()
+        rows: list[dict] = []
+        for start in range(0, len(keys), KEY_CHUNK):
+            chunk = keys[start:start + KEY_CHUNK]
+            rows += await self._client.ticket_prs(chunk, author=me)
+            for repo in self._cfg.repos:
+                rows += await self._client.ticket_prs(chunk, repo=repo)
         found: dict[tuple[str, int], PullRequest] = {}
         for pr in parse_prs(rows):
             found.setdefault((pr.repo.casefold(), pr.id), pr)
