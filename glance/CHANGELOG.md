@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 (2026-12-15)
+
+- Fix `e` on the containers panel, which opened no shell on tmux 3.8: tmux no longer takes a pane as the new
+  window's target. A tmux failure there now shows tmux's error.
+
 ## 0.2.0 (2026-12-15)
 
 - Ticket linking: with a sprint issue selected, its worktree, PR, sessions and wt-serve container are marked in the

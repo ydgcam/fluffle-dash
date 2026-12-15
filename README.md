@@ -19,7 +19,7 @@ You need [uv](https://docs.astral.sh/uv/), [Claude Code](https://code.claude.com
 uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.6#subdirectory=fluffle"
 
 # glance
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.2.0#subdirectory=glance"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.2.1#subdirectory=glance"
 
 # tk, and the superpowers plugin it depends on (from the official marketplace)
 claude plugin marketplace add anthropics/claude-plugins-official
