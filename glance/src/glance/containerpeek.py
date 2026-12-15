@@ -27,9 +27,14 @@ def exec_argv(c: Container) -> list[str]:
     return [c.engine, "exec", "-it", "--", c.id, "sh", "-c", SHELL]
 
 
-def shell_window_argv(c: Container, own_pane: str, home: str) -> list[str]:
+def own_window_argv(own_pane: str) -> list[str]:
+    """The id (@N) of the window holding glance's pane: new-window takes a window, not a pane, as its target."""
+    return ["tmux", "display-message", "-p", "-t", own_pane, "#{window_id}"]
+
+
+def shell_window_argv(c: Container, own_window: str, home: str) -> list[str]:
     """A tmux window right after glance's own, focused, running a shell in the container."""
-    return ["tmux", "new-window", "-a", "-t", own_pane, "-n", window_name(f"sh:{c.name}"), "-c", home, *exec_argv(c)]
+    return ["tmux", "new-window", "-a", "-t", own_window, "-n", window_name(f"sh:{c.name}"), "-c", home, *exec_argv(c)]
 
 
 def url_of(c: Container) -> str | None:

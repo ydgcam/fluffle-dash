@@ -70,8 +70,13 @@ def test_url_of_ignores_a_host_label_that_is_not_a_plain_host():
     assert cp.url_of(c) == "http://x.test:8080/"
 
 
-def test_shell_window_argv():
-    assert cp.shell_window_argv(ctr(name="web#1"), "%7", "/home/u") == [
-        "tmux", "new-window", "-a", "-t", "%7", "-n", "sh:web##1", "-c", "/home/u",
+def test_own_window_argv():
+    assert cp.own_window_argv("%7") == ["tmux", "display-message", "-p", "-t", "%7", "#{window_id}"]
+
+
+def test_shell_window_argv_targets_a_window_not_a_pane():
+    # tmux 3.8 refuses a pane id as new-window's target ("can't specify pane here").
+    assert cp.shell_window_argv(ctr(name="web#1"), "@3", "/home/u") == [
+        "tmux", "new-window", "-a", "-t", "@3", "-n", "sh:web##1", "-c", "/home/u",
         "docker", "exec", "-it", "--", ID, "sh", "-c", cp.SHELL,
     ]

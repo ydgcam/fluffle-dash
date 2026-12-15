@@ -3272,7 +3272,7 @@ async def test_e_opens_a_shell_window_in_tmux(tmp_path, monkeypatch):
 
     async def tmux(argv, timeout, **kw):
         calls.append(list(argv))
-        return Completed(0, "%9\n", "")
+        return Completed(0, "@2\n" if argv[1] == "display-message" else "", "")
 
     app.sources.sessionops = tmux
     async with app.run_test(size=(140, 40)) as pilot:
@@ -3280,13 +3280,36 @@ async def test_e_opens_a_shell_window_in_tmux(tmp_path, monkeypatch):
         await to_loose(pilot)
         await pilot.press("e")
         await settle(pilot, lambda: notes)
-        assert calls == [["tmux", "new-window", "-a", "-t", "%4", "-n", "sh:loose", "-c", os.path.expanduser("~"),
-                          "docker", "exec", "-it", "--", C_LOOSE, "sh", "-c", containerpeek.SHELL]]
+        assert calls == [
+            ["tmux", "display-message", "-p", "-t", "%4", "#{window_id}"],
+            ["tmux", "new-window", "-a", "-t", "@2", "-n", "sh:loose", "-c", os.path.expanduser("~"),
+             "docker", "exec", "-it", "--", C_LOOSE, "sh", "-c", containerpeek.SHELL],
+        ]
         assert notes == ["shell in loose"]
         await pilot.press("up")  # shop-worker-1 has exited
         await pilot.press("e")
         await pilot.pause()
-        assert notes[-1] == "shop-worker-1 is not running" and len(calls) == 1
+        assert notes[-1] == "shop-worker-1 is not running" and len(calls) == 2
+
+
+async def test_e_reports_when_tmux_cannot_find_glances_window(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0")
+    monkeypatch.setenv("TMUX_PANE", "%4")
+    app, world, stream, notes = ctr_app(tmp_path)
+    calls = []
+
+    async def tmux(argv, timeout, **kw):
+        calls.append(list(argv))
+        return Completed(1, "", "can't find pane: %4\n")
+
+    app.sources.sessionops = tmux
+    async with app.run_test(size=(140, 40)) as pilot:
+        await ctr_ready(pilot, app)
+        await to_loose(pilot)
+        await pilot.press("e")
+        await settle(pilot, lambda: notes)
+        assert len(calls) == 1
+        assert notes == ["shell: tmux exited 1: can't find pane: %4"]
 
 
 async def test_e_outside_tmux_says_so(tmp_path, monkeypatch):

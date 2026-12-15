@@ -2133,19 +2133,23 @@ class GlanceApp(App):
         if c.state != "running":
             self.notify(f"{c.name} is not running", markup=False)
             return
-        argv = containerpeek.shell_window_argv(c, own_pane, os.path.expanduser("~"))
-        self.run_worker(self._shell_job(runner, argv, c.name), group="shell", exit_on_error=False)
+        self.run_worker(self._shell_job(runner, own_pane, c), group="shell", exit_on_error=False)
 
-    async def _shell_job(self, runner: Runner, argv: list[str], name: str) -> None:
+    async def _shell_job(self, runner: Runner, own_pane: str, c: EngineContainer) -> None:
         try:
-            done = await runner(argv, SHELL_TIMEOUT)
+            done = await runner(containerpeek.own_window_argv(own_pane), SHELL_TIMEOUT)
+            if done.rc == 0:
+                argv = containerpeek.shell_window_argv(c, done.stdout.strip(), os.path.expanduser("~"))
+                done = await runner(argv, SHELL_TIMEOUT)
         except (SourceError, OSError) as e:
             self.notify(f"shell: tmux failed ({type(e).__name__})", severity="warning", markup=False)
             return
         if done.rc != 0:
-            self.notify(f"shell: tmux exited {done.rc}", severity="warning", markup=False)
+            last = done.stderr.strip().splitlines()[-1:]
+            why = f": {render.clean(last[0])}" if last else ""
+            self.notify(f"shell: tmux exited {done.rc}{why}", severity="warning", markup=False)
             return
-        self.notify(f"shell in {name}", markup=False)
+        self.notify(f"shell in {c.name}", markup=False)
 
     def _container_open(self, c: EngineContainer) -> None:
         url = containerpeek.url_of(c)
