@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2 (2026-12-16)
+
+- The ticket next to a session follows where the session works now, read from its transcript, not the directory it
+  launched in. A start-ticket session launches in the main clone and then works in the ticket's worktree, so it
+  used to show the main clone's branch's ticket (or none).
+- Worktree session counts and `G` cleanup also use where a session works now. Cleanup counts a session as in a
+  worktree when it launched there or works there now, so a busy start-ticket session blocks its worktree's removal.
+- Needs fluffle 0.1.7.
+
 ## 0.2.1 (2026-12-15)
 
 - Fix `e` on the containers panel, which opened no shell on tmux 3.8: tmux no longer takes a pane as the new

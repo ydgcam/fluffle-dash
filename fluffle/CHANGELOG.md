@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.7 (2026-12-16)
+
+- `compat.transcript_cwd()` (with `transcript_path()` and `last_cwd()`): where a session works now, from the latest
+  main-thread `cwd` in its transcript. `claude agents --json` only reports the directory a session launched in.
+
 ## 0.1.6 (2026-12-15)
 
 - The courier now wakes an idle session with a short fixed line ("N new fluffle messages waiting for you") and
