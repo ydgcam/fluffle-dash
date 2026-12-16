@@ -16,7 +16,7 @@ case "$tag" in
 esac
 pkg="${tag%%-v*}"
 version="${tag#"$pkg"-v}"
-if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$version"; then
     echo "release: $tag: version is not X.Y.Z" >&2
     exit 1
 fi

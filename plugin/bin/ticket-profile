@@ -106,11 +106,11 @@ cmd_resolve() {
         remotes="$(field "$f" match_remotes)"
         if [ -z "$given_remote" ] && { path_matches "$top" "$paths" || path_matches "$where" "$paths"; }; then
             by_repo="$by_repo $name"
-        elif [ -n "$remotes" ] && [ -n "$remote" ] && printf '%s\n' "$remote" | grep -qiE -- "$remotes"; then
+        elif [ -n "$remotes" ] && [ -n "$remote" ] && grep -qiE -- "$remotes" <<<"$remote"; then
             by_repo="$by_repo $name"
         fi
         pattern="$(field "$f" ticket_pattern)"
-        if [ -n "$ticket" ] && [ -n "$pattern" ] && printf '%s\n' "$ticket" | grep -qiE -- "$pattern"; then
+        if [ -n "$ticket" ] && [ -n "$pattern" ] && grep -qiE -- "$pattern" <<<"$ticket"; then
             by_ticket="$by_ticket $name"
         fi
     done
