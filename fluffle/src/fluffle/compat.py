@@ -7,6 +7,7 @@ change in any release:
 - `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set) `projects["<dir>"].hasTrustDialogAccepted`: workspace trust (fluffle.trust).
 - `CLAUDE_CODE_SESSION_ID`: the session id in an MCP server's environment (fluffle.mcp_server).
 - `<config dir>/projects/*/<sid>.jsonl`: a session's transcript, whose presence means `--resume` works (bigbun).
+  Its latest main-thread line's `cwd` is where the session works now (glance's session-to-ticket links).
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
 
@@ -124,11 +125,58 @@ def config_dir(env=None) -> Path:
     return Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
 
+def transcript_path(sid: str, env=None) -> Path | None:
+    """`sid`'s transcript file, or None when it has none (or `sid` isn't a plain id)."""
+    if not sid or "/" in sid or sid.startswith("."):
+        return None
+    return next((config_dir(env) / "projects").glob(f"*/{sid}.jsonl"), None)
+
+
 def has_transcript(sid: str, env=None) -> bool:
     """Whether Claude Code has a transcript for `sid`, so `claude --resume sid` works."""
-    if not sid or "/" in sid or sid.startswith("."):
-        return False
-    return any((config_dir(env) / "projects").glob(f"*/{sid}.jsonl"))
+    return transcript_path(sid, env) is not None
+
+
+TRANSCRIPT_CHUNK = 64 * 1024
+TRANSCRIPT_CAP = 4 * 1024 * 1024  # a single tool result can run to ~100 KiB; past this, give up
+
+
+def _cwd_of(line: bytes) -> str | None:
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict) or entry.get("isSidechain") is True:
+        return None
+    cwd = entry.get("cwd")
+    return cwd if isinstance(cwd, str) and cwd.startswith("/") else None
+
+
+def last_cwd(path: Path, cap: int = TRANSCRIPT_CAP) -> str | None:
+    """The `cwd` of the transcript's latest main-thread line that has one: where the session's shell is now, which
+    `claude agents --json` (the launch directory) doesn't follow. Reads back from the end, at most `cap` bytes."""
+    try:
+        with open(path, "rb") as f:
+            end = f.seek(0, os.SEEK_END)
+            pos, carry = end, b""
+            while pos > 0 and end - pos < cap:
+                step = min(TRANSCRIPT_CHUNK, pos, cap - (end - pos))
+                pos -= step
+                f.seek(pos)
+                lines = (f.read(step) + carry).split(b"\n")
+                carry = lines.pop(0) if pos > 0 else b""  # may start mid-line: finish it with the next chunk
+                for line in reversed(lines):
+                    if line.strip() and (cwd := _cwd_of(line)):
+                        return cwd
+    except OSError:
+        return None
+    return None
+
+
+def transcript_cwd(sid: str, env=None, cap: int = TRANSCRIPT_CAP) -> str | None:
+    """Where session `sid` is working now, from its transcript; None when that can't be told."""
+    path = transcript_path(sid, env)
+    return last_cwd(path, cap) if path else None
 
 
 # --- the hook contract --------------------------------------------------------------------------------------------

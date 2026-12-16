@@ -111,6 +111,43 @@ def test_transcript_lookup(tmp_path):
         assert not compat.has_transcript(bad, env)
 
 
+def _transcript(tmp_path, text: str, sid: str = "11111111-1111-4111-8111-111111111111"):
+    d = tmp_path / "projects" / "-home-u-repos-shop"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{sid}.jsonl").write_text(text)
+    return {"CLAUDE_CONFIG_DIR": str(tmp_path)}, sid
+
+
+def test_transcript_cwd_is_the_latest_main_line_with_one(tmp_path):
+    # The launch dir is the first cwd; the session later works in a worktree. Trailing lines (title, last-prompt,
+    # mode) carry no cwd, and a subagent's sidechain line is not where the session is.
+    env, sid = _transcript(tmp_path, fixture("claude-transcript.jsonl"))
+    assert compat.transcript_cwd(sid, env) == "/home/u/repos/shop-SHOP-12/src"
+
+
+def test_transcript_cwd_reads_back_past_long_lines(tmp_path):
+    line = json.dumps({"type": "user", "cwd": "/home/u/w", "isSidechain": False, "message": {}})
+    big = json.dumps({"type": "api-request-blob", "message": "x" * 300_000})
+    env, sid = _transcript(tmp_path, line + "\n" + big + "\n")
+    assert compat.transcript_cwd(sid, env) == "/home/u/w"
+
+
+def test_transcript_cwd_none_when_absent_or_unusable(tmp_path):
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
+    assert compat.transcript_cwd("11111111-1111-4111-8111-111111111111", env) is None
+    env, sid = _transcript(tmp_path, '{"type":"mode"}\nnot json\n{"type":"user","cwd":"relative/x"}\n')
+    assert compat.transcript_cwd(sid, env) is None
+    for bad in ("", "../x", ".hidden", "a/b"):
+        assert compat.transcript_cwd(bad, env) is None
+
+
+def test_transcript_cwd_gives_up_past_the_read_cap(tmp_path):
+    line = json.dumps({"type": "user", "cwd": "/home/u/w", "message": {}})
+    env, sid = _transcript(tmp_path, line + "\n" + "x" * 2_000 + "\n")
+    assert compat.transcript_cwd(sid, env, cap=1_000) is None
+    assert compat.transcript_cwd(sid, env) == "/home/u/w"
+
+
 # --- hooks --------------------------------------------------------------------------------------------------------
 
 
