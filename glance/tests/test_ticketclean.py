@@ -1,3 +1,5 @@
+import dataclasses
+
 from glance import dockerops, ticketlink
 from glance.sources.containers import Container
 from glance.sources.sessions import Session
@@ -145,6 +147,21 @@ def test_plan_busy_session_blocks_session_and_worktree():
     assert container_step.blocked is None
     assert "busy" in session_step.blocked
     assert wt_step.blocked
+
+
+def test_plan_session_launched_elsewhere_but_working_in_the_worktree_blocks_it():
+    # start-ticket: launched in the main clone, working in the ticket's worktree.
+    moved = dataclasses.replace(session(cwd=MAIN, activity="busy"), work_cwd=WT + "/src")
+    [p] = setup(sessions=[moved])
+    session_step, wt_step = p.steps
+    assert "busy" in session_step.blocked
+    assert wt_step.blocked
+
+
+def test_plan_session_launched_in_the_worktree_still_counts_after_it_moves_away():
+    moved = dataclasses.replace(session(activity="busy"), work_cwd="/elsewhere")
+    [p] = setup(sessions=[moved])
+    assert p.steps[-1].blocked
 
 
 def test_plan_background_session_never_stopped():

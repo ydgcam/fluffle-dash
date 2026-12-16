@@ -193,7 +193,8 @@ def plan(
                 blocked_trees.setdefault(tree, f"container can't be removed: {step.blocked}")
             container_steps.append(step)
         for session in sessions:
-            tree = _owner(session.cwd, all_trees, mine)
+            # Where it launched or where it works now: start-ticket sessions launch in the main clone.
+            tree = _owner(session.work_cwd, all_trees, mine) or _owner(session.cwd, all_trees, mine)
             if tree is None:
                 continue
             blocked = _session_block(session)

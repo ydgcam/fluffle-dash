@@ -71,7 +71,7 @@ def build(
         return tree_key.get(norm) if norm else None
 
     wt_pairs = [(key, tree_path[norm]) for norm, key in tree_key.items()]
-    session_pairs = [(key, s.session_id) for s in sessions or [] if (key := key_at(s.cwd))]
+    session_pairs = [(key, s.session_id) for s in sessions or [] if (key := key_at(s.work_cwd or s.cwd))]
     container_pairs = [(key, (c.engine, c.id)) for c in containers or [] if (key := key_at(c.wt_worktree))]
 
     pr_key = {(pr.repo, pr.id): key for pr in (prs.prs if prs else ()) if (key := key_in_branch(pr.branch))}

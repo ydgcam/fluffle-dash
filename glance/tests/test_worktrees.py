@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 from pathlib import Path
 
 from glance.run import Completed
@@ -260,6 +261,12 @@ def test_session_counts_nested_tree_deepest_wins():
     repos = [_rt("/r", "/r/.claude/worktrees/x")]
     sessions = [_s("/r/sub"), _s("/r/.claude/worktrees/x/y"), _s("/rx"), _s("/elsewhere")]
     assert session_counts(repos, sessions) == {"/r": 1, "/r/.claude/worktrees/x": 1}
+
+
+def test_session_counts_go_by_where_a_session_works_now():
+    repos = [_rt("/r", "/r-DEMO-2")]
+    moved = dataclasses.replace(_s("/r"), work_cwd="/r-DEMO-2/src")
+    assert session_counts(repos, [moved]) == {"/r-DEMO-2": 1}
 
 
 def test_session_counts_normalizes_and_exact():

@@ -252,9 +252,10 @@ def session_counts(repos: list[RepoTrees], sessions: list[Session]) -> dict[str,
     }
     counts: dict[str, int] = {}
     for s in sessions:
-        if not s.cwd:
+        cwd = s.work_cwd or s.cwd
+        if not cwd:
             continue
-        best = worktree_for(s.cwd, trees)
+        best = worktree_for(cwd, trees)
         if best is not None:
             key = trees[best]
             counts[key] = counts.get(key, 0) + 1

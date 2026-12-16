@@ -8,6 +8,7 @@ from glance.snapshot import SourceError
 from glance.sources.sessions import (
     Roster,
     Session,
+    WorkDirs,
     fetch_sessions,
     merge,
     parse_agents,
@@ -95,6 +96,38 @@ async def test_fetch_ok():
             "members": [{"fluffle_id": 1, "name": "one", "session_id": "s1", "away": False}]}
     view = await fetch_sessions(_runner(ROWS), lambda: resp)
     assert view.rows[0].fluffle == "alpha/one"
+
+
+async def test_fetch_fills_where_each_session_works_now():
+    asked = []
+
+    def work_dir(sid):
+        asked.append(sid)
+        return "/tmp/a-DEMO-1"
+
+    view = await fetch_sessions(_runner(ROWS), lambda: {"fluffles": [], "members": []}, work_dir=work_dir)
+    assert asked == ["s1"]
+    assert view.rows[0].session.cwd == "/tmp/a" and view.rows[0].session.work_cwd == "/tmp/a-DEMO-1"
+
+
+def test_work_dirs_rereads_a_transcript_only_when_it_changes(tmp_path, monkeypatch):
+    from fluffle import compat
+    d = tmp_path / "projects" / "-tmp-a"
+    d.mkdir(parents=True)
+    t = d / "s1.jsonl"
+    t.write_text(json.dumps({"type": "user", "cwd": "/tmp/a"}) + "\n")
+    reads = []
+    real = compat.last_cwd
+    monkeypatch.setattr(compat, "last_cwd", lambda path, *a: reads.append(path) or real(path, *a))
+    dirs = WorkDirs({"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    assert dirs("s1") == "/tmp/a"
+    assert dirs("s1") == "/tmp/a" and len(reads) == 1
+    with t.open("a") as f:
+        f.write(json.dumps({"type": "user", "cwd": "/tmp/a-DEMO-1"}) + "\n")
+    assert dirs("s1") == "/tmp/a-DEMO-1" and len(reads) == 2
+    assert dirs("nope") is None
+    t.unlink()
+    assert dirs("s1") is None
 
 
 async def test_fetch_agents_failure_raises():

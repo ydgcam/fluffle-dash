@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import datetime, timezone
 
 from glance.sources.containers import Container
@@ -87,6 +88,15 @@ def test_build_links_worktree_session_container_review():
     assert idx.of_worktree == {"/r/wt/a": "DEMO-1"}
     assert idx.of_session == {"s1": "DEMO-1"}
     assert idx.of_container == {("docker", "cid1"): "DEMO-1"}
+
+
+def test_session_links_by_where_it_works_now_not_where_it_launched():
+    # start-ticket launches in the main clone (on another ticket's branch), then works in the new ticket's worktree.
+    repos = [_repo(("/r", "DEMO-1-cart"), ("/r-DEMO-2", "DEMO-2-fix"))]
+    moved = dataclasses.replace(_session("/r"), work_cwd="/r-DEMO-2/src")
+    idx = build(repos, [moved], None, None, None)
+    assert idx.of_session == {"s1": "DEMO-2"}
+    assert build(repos, [_session("/r")], None, None, None).of_session == {"s1": "DEMO-1"}  # no transcript cwd yet
 
 
 def test_build_review_without_ticket_pr_matches_title():
