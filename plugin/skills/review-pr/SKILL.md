@@ -133,7 +133,7 @@ perform them.
 ## The pipeline
 
 1. **Fetch + check out** — one `general-purpose` subagent.
-2. **Review** — four subagents in parallel, one per lens.
+2. **Review** — six subagents in parallel, one per lens. Mandatory, every time.
 3. **Verify + write** — one `general-purpose` subagent.
 4. **Summary** — the orchestrator.
 5. **Posting** — the orchestrator, only on the user's yes.
@@ -216,10 +216,20 @@ user what it found and stop.
 
 ## Phase 2 — dispatch the reviewers in parallel
 
-Fire all four in **one response** so they run concurrently. Each gets
-the context path, the diff path, the worktree path, and this return
-contract. The tests lens also gets `<service>` (or "none"), whether its
-conf sets `test_cmd`, and `repo_path`:
+**Fan-out is mandatory: one fork per lens, all six lenses, on every review.**
+
+- Launch in a single message with multiple `Agent({...})` tool_use blocks.
+  Do not spawn them sequentially.
+- Each fork gets >=1500 words of output budget. Never cap below 400. The
+  budget is room to work, not a length target.
+- If a lens is N/A the fork still reports N/A — that's independent
+  evidence, not a skip.
+- Do not bundle dimensions into one fork even when one looks likely to be
+  N/A.
+
+Each fork gets the context path, the diff path, the worktree path, and this
+return contract. The tests lens also gets `<service>` (or "none"), whether
+its conf sets `test_cmd`, and `repo_path`:
 
 > Return a JSON list of findings, nothing else, no file writes:
 >
@@ -236,7 +246,9 @@ conf sets `test_cmd`, and `repo_path`:
 > hole; **major** is a real bug in a plausible path or a missing test
 > for risky logic; **minor** is a smaller defect or a convention break
 > that matters; **nit** is style or taste; **question** is something the
-> author must clarify. An empty list is a valid answer.
+> author must clarify. Nothing to report → return exactly one item,
+> `{"lens": "<lens>", "severity": "info", "na": true, "why": "<what you
+> checked, and why nothing applies>"}`. Never return a bare empty list.
 
 The lenses:
 
@@ -244,11 +256,24 @@ The lenses:
    the worktree with its surrounding function, and the callers of
    anything whose signature or behavior changed. Look for logic
    errors, unhandled edge cases (empty, null, zero, duplicates,
-   concurrency), error handling, security (injection, authz, secrets,
-   unsafe input), and data or schema changes that break existing rows.
-   Diff over ~800 changed lines → split this lens into one `Explore`
-   per group of related files.
-2. **Tests** (`general-purpose`) — do the changed behaviors have tests,
+   concurrency), error handling, and data or schema changes that break
+   existing rows. Security belongs to lens 2 and performance to lens 3;
+   leave them there.
+2. **Security** (`Explore`) — follow untrusted input from where it
+   enters (request params, headers, uploads, queue payloads, webhooks)
+   to where it's used. Look for injection (SQL, shell, template, path),
+   missing or weakened authz and ownership checks on new or changed
+   endpoints, secrets or credentials in code, config or tests, unsafe
+   deserialization or redirects, and anything that widens what an
+   unauthenticated or lower-privileged user can reach.
+3. **Performance** (`Explore`) — queries in loops (N+1), new query
+   shapes without a supporting index, unbounded result sets or removed
+   pagination, work moved into hot paths (per request, per row),
+   synchronous calls that belong in a queue, large payloads, and caches
+   the change bypasses or stops invalidating. Cite the data size or call
+   frequency that makes it matter; a slowdown that only shows on a tiny
+   table is a nit at most.
+4. **Tests** (`general-purpose`) — do the changed behaviors have tests,
    and do the tests assert the behavior rather than the mock? Then run
    the tests where practical:
    - find the test command from the repo's CLAUDE.md/AGENTS.md, README,
@@ -273,21 +298,24 @@ The lenses:
      the command instead.
    Return findings, plus one extra item
    `{"lens": "tests", "severity": "info", "ran": "<command or none>", "result": "<pass/fail counts, or why not run>"}`.
-3. **Conventions and fit** (`Explore`) — read the CLAUDE.md/AGENTS.md
+5. **Conventions and fit** (`Explore`) — read the CLAUDE.md/AGENTS.md
    files from the repo root down to each changed file's directory, the
    profile notes, and two or three neighboring files of the same kind.
    Flag where the PR departs from how this codebase already does
    things (naming, layering, error handling, reuse of existing helpers
    rather than new copies), and dead or duplicated code. Style a
    formatter would fix is a nit at most.
-4. **Scope vs ticket** (`Explore`) — compare the diff to the ticket's
+6. **Scope vs ticket** (`Explore`) — compare the diff to the ticket's
    ask and acceptance criteria. Flag what's missing, what's there but
    unasked (scope creep, unrelated changes), and where the PR's
    description and diff disagree. No ticket → check against the PR
    description only, and say so.
 
-Collect all four results. Redispatch any lens that failed or returned
-something other than the contract.
+Diff over ~800 changed lines → split lenses 1 and 2 each into one
+`Explore` per group of related files, still in the same single message.
+
+Collect all six results. Redispatch any lens that failed, returned
+something other than the contract, or returned a bare empty list.
 
 ---
 
@@ -303,6 +331,9 @@ findings, and this brief:
 >    failure scenario holds), plausible (likely but not provable from
 >    the code), or refuted. Drop refuted ones. A finding whose line is
 >    outside the diff is kept only if the PR's change causes it.
+>    Items with `"na": true` aren't findings: don't verify or rank them.
+>    List them in the Summary as one line per lens ("Security: N/A —
+>    <why>") so the reader can see each lens ran.
 > 2. **Dedupe** findings that describe the same defect; keep the
 >    clearest, highest-severity one.
 > 3. **Mark already-raised findings.** If `existing_comments` already

@@ -209,11 +209,25 @@ set and the ticket isn't there yet, move it with the tracker adapter's
 
 ## Phase 2 — dispatch analysis subagents in parallel
 
-Read the inventory JSON. For each item, dispatch one `Explore`
-subagent, with `code_path` as the repo root to read. **Fire them all in one response so they run
-concurrently.** If there are more than ~8 items, batch them (8 at a
-time). `Explore` is the right agent kind here — read-only, keeps token
-budgets sane across a fan-out.
+Read the inventory JSON. **Fan-out is mandatory: one fork per item.**
+It pays off most from 3 items up. With 1 or 2 items, still dispatch one
+fork each, because every phase runs in subagents (guard rails).
+
+- Launch in a single message with multiple `Agent({...})` tool_use blocks.
+  Do not spawn them sequentially. More than 10 items → batches of 10, each
+  batch in a single message.
+- Each fork gets >=1500 words of output budget. Never cap below 400. The
+  budget is room to work, not a length target.
+- If a finding is N/A (praise, already fixed, a question with nothing to
+  change) the fork still reports it as `praise_or_noop` with the why in
+  `notes` — that's independent evidence, not a skip.
+- Forks do NOT edit files or commit. This skill only plans: Phase 3 orders
+  the forks' fix plans, and they are applied serially afterwards by the
+  main session or the user, never by a fork.
+
+Each fork is an `Explore` subagent with `code_path` as the repo root to
+read. `Explore` is the right agent kind here: read-only, and it keeps
+token budgets sane across a fan-out.
 
 Each subagent's brief:
 
@@ -263,6 +277,10 @@ Each subagent's brief:
 >    - `disagreement`: if the reviewer's ask is technically wrong or
 >      the proposed fix would break something, say so here — the
 >      one-sentence why, plus what to push back with. Empty otherwise.
+>    - `fix_proposal`: the concrete change. Which file(s) and lines,
+>      what to change, and how to check it worked (a test to add or
+>      run, or a manual step). If `disagreement` is set, give the
+>      push-back reply to post instead. Empty for `praise_or_noop`.
 >    - `notes`: anything else the author should know before touching
 >      this — schema drift, follow-up ticket implied, etc.
 >
@@ -292,19 +310,22 @@ original inventory.
 >
 > **Steps:**
 >
-> 1. Group items that touch the same file, function, or theme so the
+> 1. Start each item's steps from its `fix_proposal`. Re-read the code
+>    only where two proposals collide or one looks wrong.
+>
+> 2. Group items that touch the same file, function, or theme so the
 >    author can address a cluster in one editing pass. A group can be
 >    "single-file" (all items in `app/Foo.php`) or "cross-cutting"
 >    (naming rename across 3 files).
 >
-> 2. Order groups by:
+> 3. Order groups by:
 >    - dependency (things blocking others go first),
 >    - then category priority:
 >      `bug` > `correctness` > `refactor` > `style` > `naming` >
 >      `question` > `out_of_scope_suggestion` > `praise_or_noop`.
 >    - `push_back` items live in their own section at the end.
 >
-> 3. Write the plan to
+> 4. Write the plan to
 >    `<repo_path>/.claude/docs/pr-assist-<TICKET>.md` (replace `#` and
 >    `/` in the ticket with `-`). Create `.claude/docs/` if missing.
 >    Format below.

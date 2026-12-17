@@ -357,9 +357,16 @@ Based on the user's answer, hand off to the corresponding phase of
 Step 4 workspace, including tests and served pages (section 5 of
 `workspace.md`). Concretely:
 
-- **Investigate more** → mirror `/start-ticket` Step 5. Fan out
-  `Explore` / `general-purpose` agents in parallel for anything
-  independent.
+- **Investigate more** → mirror `/start-ticket` Step 5, fan-out
+  included: one fork per data source (code, schema and data, logs and
+  runtime, history, docs and prior work, tracker). Launch in a single
+  message with multiple `Agent({...})` tool_use blocks. Do not spawn
+  them sequentially. Each fork gets >=1500 words of output budget. Never
+  cap below 400. If a source is N/A the fork still reports N/A — that's
+  independent evidence, not a skip. Single-thread only when the
+  investigation genuinely touches one source — state explicitly and
+  why. Give each fork what Step 5 already established so it doesn't
+  redo it.
 - **Revise the spec** → mirror Step 6. Invoke
   `superpowers:brainstorming` if the design has real open questions.
   Edit the existing spec in place rather than creating a new one,

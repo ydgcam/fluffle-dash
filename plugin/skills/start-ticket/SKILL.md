@@ -264,11 +264,38 @@ base checkout afterward; that would undo their intent.
 ## Step 5 — Investigate the code
 
 Use the ticket description, comments, and any linked issues to shape
-the investigation. Fan out `Explore` or `general-purpose` agents in
-parallel for anything independent — controllers, models, migrations,
-tests, related JS/Vue components, config, database schema. Follow the
-`superpowers:dispatching-parallel-agents` conventions when the work
-splits into 2+ independent lookups.
+the investigation. **Fan-out is mandatory: one fork per data source.**
+
+1. **Code** (`Explore`) — the files the change lands in, their callers,
+   and the tests around them: controllers, models, services, views and
+   components, config. A large surface → one fork per area.
+2. **Schema and data** (`Explore`) — migrations, table definitions,
+   seeders, and where the schema is actually migrated from (it may be
+   another repo; check the profile notes).
+3. **Logs and runtime** (`general-purpose`) — error output, app logs,
+   or a reproduction in the served workspace (section 5 of
+   `workspace.md`) when the ticket describes broken behavior. Read-only:
+   no writes to shared databases or services.
+4. **History** (`general-purpose`) — `git log` and `git blame` on the
+   touched files, and earlier commits or PRs that changed the same
+   behavior: why it is the way it is.
+5. **Docs and prior work** (`Explore`) — CLAUDE.md/AGENTS.md from the
+   repo root down to the touched directories, README, and earlier
+   specs or plans for related tickets under `spec_location`.
+6. **Tracker** (`general-purpose`) — linked issues and their comments
+   beyond what Step 1 read, plus duplicates and earlier attempts.
+
+- Launch in a single message with multiple `Agent({...})` tool_use blocks.
+  Do not spawn them sequentially.
+- Each fork gets >=1500 words of output budget. Never cap below 400. The
+  budget is room to work, not a length target.
+- If a source is N/A the fork still reports N/A — that's independent
+  evidence, not a skip.
+- Single-thread only when the investigation genuinely touches one
+  source — state explicitly and why.
+
+Every fork gets the workspace path, reads only there, and changes
+nothing.
 
 Aim for enough understanding to write a spec — not to solve the whole
 thing yet. A good stopping point: "I know what files matter, what the
