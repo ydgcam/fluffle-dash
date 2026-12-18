@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
+from glance.priority import LABEL as PRIORITY_LABEL, rank as priority_rank
 from glance.sorting import Column, Columns, Sort
 from glance.sources.jira_sprint import Issue, SprintGroup, SprintView
 from glance.sources.ticket_repos import TicketRepo, repo_of
@@ -44,6 +45,7 @@ def columns(repos: Repos, now: datetime) -> Columns:
     progress, done), status name, longest in status first."""
     return Columns((
         Column("key", "key", key=key_order),
+        Column("priority", PRIORITY_LABEL, desc=True, key=lambda i: priority_rank(i.priority)),
         Column("status", "status"),
         Column("age", "age", desc=True,
                key=lambda i: (now - i.since).total_seconds() if i.since else None),

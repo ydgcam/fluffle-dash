@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from fluffle import client
+from fluffle import client, compat
 from glance.run import Completed
 from glance.snapshot import SourceError
 from glance.sources.sessions import (
@@ -103,11 +103,17 @@ async def test_fetch_fills_where_each_session_works_now():
 
     def work_dir(sid):
         asked.append(sid)
-        return "/tmp/a-DEMO-1"
+        return compat.Trail("/tmp/a", ("/tmp/a-DEMO-1/src/x.py",))
 
     view = await fetch_sessions(_runner(ROWS), lambda: {"fluffles": [], "members": []}, work_dir=work_dir)
     assert asked == ["s1"]
-    assert view.rows[0].session.cwd == "/tmp/a" and view.rows[0].session.work_cwd == "/tmp/a-DEMO-1"
+    got = view.rows[0].session
+    assert got.cwd == "/tmp/a" and got.work_cwd == "/tmp/a" and got.work_paths == ("/tmp/a-DEMO-1/src/x.py",)
+
+
+async def test_fetch_without_a_transcript_leaves_where_it_works_blank():
+    view = await fetch_sessions(_runner(ROWS), lambda: {"fluffles": [], "members": []}, work_dir=lambda sid: None)
+    assert view.rows[0].session.work_cwd is None and view.rows[0].session.work_paths == ()
 
 
 def test_work_dirs_rereads_a_transcript_only_when_it_changes(tmp_path, monkeypatch):
@@ -117,14 +123,14 @@ def test_work_dirs_rereads_a_transcript_only_when_it_changes(tmp_path, monkeypat
     t = d / "s1.jsonl"
     t.write_text(json.dumps({"type": "user", "cwd": "/tmp/a"}) + "\n")
     reads = []
-    real = compat.last_cwd
-    monkeypatch.setattr(compat, "last_cwd", lambda path, *a: reads.append(path) or real(path, *a))
+    real = compat.work_trail
+    monkeypatch.setattr(compat, "work_trail", lambda path, *a, **k: reads.append(path) or real(path, *a, **k))
     dirs = WorkDirs({"CLAUDE_CONFIG_DIR": str(tmp_path)})
-    assert dirs("s1") == "/tmp/a"
-    assert dirs("s1") == "/tmp/a" and len(reads) == 1
+    assert dirs("s1") == compat.Trail("/tmp/a", ())
+    assert dirs("s1").cwd == "/tmp/a" and len(reads) == 1
     with t.open("a") as f:
         f.write(json.dumps({"type": "user", "cwd": "/tmp/a-DEMO-1"}) + "\n")
-    assert dirs("s1") == "/tmp/a-DEMO-1" and len(reads) == 2
+    assert dirs("s1") == compat.Trail("/tmp/a-DEMO-1", ("/tmp/a-DEMO-1",)) and len(reads) == 2
     assert dirs("nope") is None
     t.unlink()
     assert dirs("s1") is None

@@ -16,10 +16,10 @@ You need [uv](https://docs.astral.sh/uv/), [Claude Code](https://code.claude.com
 
 ```sh
 # fluffle (also installed by glance)
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.7#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.8#subdirectory=fluffle"
 
 # glance
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.2.2#subdirectory=glance"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.2.3#subdirectory=glance"
 
 # tk, and the superpowers plugin it depends on (from the official marketplace)
 claude plugin marketplace add anthropics/claude-plugins-official

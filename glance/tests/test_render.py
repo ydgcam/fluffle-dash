@@ -908,6 +908,34 @@ def test_sprint_header_after_bar():
     assert "repo" not in line.plain
 
 
+def test_sprint_rows_show_the_priority_marker_after_the_key():
+    view = sprint_view([
+        Issue("DEMO-1", "a", "In Progress", "indeterminate", "Story", "Highest", None, ()),
+        Issue("DEMO-2", "b", "In Progress", "indeterminate", "Story", "Low", None, ()),
+        Issue("DEMO-3", "c", "In Progress", "indeterminate", "Story", None, None, ()),
+    ])
+    shown = []
+    out = render.sprint_body(view, None, 100, NOW, shown=shown)
+    rows = {r.plain.split()[0]: r for r in out.split("\n") if r.plain.startswith("DEMO-")}
+    assert rows["DEMO-1"].plain.split()[1] == "▲"
+    assert rows["DEMO-2"].plain.split()[1] == "▼"
+    assert rows["DEMO-3"].plain.split()[1] == "·"
+    high = rows["DEMO-1"]
+    at = high.plain.index("▲")
+    assert any(render.WARN in str(s.style) for s in high.spans if s.start <= at < s.end)
+    assert shown == ["key", "priority", "status", "age", "repo", "summary"]
+    _, head = header_line(out, "key")
+    assert head.plain.index("status") == rows["DEMO-1"].plain.index("In Progress")
+
+
+def test_sprint_priority_header_is_the_sort_arrow_alone():
+    view = sprint_view([Issue("DEMO-1", "a", "To Do", "new", "Story", "High", None, ())])
+    out = render.sprint_body(view, None, 100, NOW, sort=Sort("priority", True))
+    _, head = header_line(out, "key")
+    assert head.plain.split()[:3] == ["key", "▼", "status"]
+    assert render.sprint_summary(view, NOW, sort=Sort("priority", True)).endswith("sort priority ▼")
+
+
 def test_sprint_no_header_without_issues():
     out = render.sprint_body(sprint_view([]), None, 80, NOW)
     assert "summary" not in out.plain

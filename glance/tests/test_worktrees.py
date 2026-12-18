@@ -269,6 +269,16 @@ def test_session_counts_go_by_where_a_session_works_now():
     assert session_counts(repos, [moved]) == {"/r-DEMO-2": 1}
 
 
+def test_session_counts_follow_tool_call_paths_into_a_sibling_or_claude_worktree():
+    repos = [_rt("/r", "/r-DEMO-2", "/r/.claude/worktrees/x")]
+    sibling = dataclasses.replace(_s("/r"), work_cwd="/r", work_paths=("/r-DEMO-2/src/a.py", "/r/app.py"))
+    claude_wt = dataclasses.replace(_s("/r"), work_paths=("/r/.claude/worktrees/x/src/a.py",))
+    notes = dataclasses.replace(_s("/r-DEMO-2"), work_paths=("/r/.claude/docs/spec.md",))
+    assert session_counts(repos, [sibling, claude_wt, notes]) == {
+        "/r-DEMO-2": 2, "/r/.claude/worktrees/x": 1,
+    }
+
+
 def test_session_counts_normalizes_and_exact():
     repos = [_rt("/r/")]
     assert session_counts(repos, [_s("/r"), _s("/r/a/../b/")]) == {"/r/": 2}

@@ -79,13 +79,17 @@ async def test_sprint_arrows_walk_the_columns_and_s_flips():
         await pilot.pause()
         assert sprint_rows(app) == ["DEMO-1", "DEMO-3", "DEMO-2"]  # web, api, and unmapped still last
         assert "repo▼" in header_line(app, "sprint", "key")
-        await pilot.press("left", "left", "left", "left")  # back past status to key, and no further
+        await pilot.press("left", "left", "left")  # back past status to the priority marker
+        await pilot.pause()
+        assert app._sorts["sprint"] == Sort("priority", True)
+        assert "sort priority ▼" in title(app, "sprint")
+        await pilot.press("left", "left")  # on to key, and no further
         await pilot.pause()
         assert app._sorts["sprint"] == Sort("key")
         assert sprint_rows(app) == ["DEMO-1", "DEMO-2", "DEMO-3"]
         await pilot.press("down")  # the selection follows the shown order
         assert app._selected == "DEMO-3"
-        await pilot.press("right")
+        await pilot.press("right", "right")
         await pilot.pause()
         assert app._sorts["sprint"] == Sort("status") and "sort" not in title(app, "sprint")
 
@@ -95,7 +99,7 @@ async def test_sprint_grouping_works_with_any_column():
     app = GlanceApp(config(JIRA), sources=sprint_sources(calls))
     async with app.run_test(size=(140, 40)) as pilot:
         await settle(pilot, lambda: calls["branches"] and "api" in body(app, "sprint"))
-        await pilot.press("left", "s", "g")  # key, descending, grouped by repo
+        await pilot.press("left", "left", "s", "g")  # key, descending, grouped by repo
         await pilot.pause()
         assert sprint_rows(app) == ["DEMO-3", "DEMO-1", "DEMO-2"]
         assert "sort key ▼" in title(app, "sprint") and "by repo" in title(app, "sprint")

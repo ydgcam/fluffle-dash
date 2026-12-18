@@ -141,6 +141,56 @@ def test_transcript_cwd_none_when_absent_or_unusable(tmp_path):
         assert compat.transcript_cwd(bad, env) is None
 
 
+MAIN, WT = "/home/u/repos/shop", "/home/u/repos/shop-SHOP-12"
+
+
+def test_work_trail_lists_tool_targets_newest_first(tmp_path):
+    # start-ticket's shell never leaves the main clone (the worktree sits outside the session's working directories,
+    # so `cd` doesn't stick); its tool calls aim at the worktree by absolute path, `git -C` and `cd X && ...`.
+    # A sidechain's paths aren't the session's, and `"$main"` (no absolute path) says nothing.
+    env, sid = _transcript(tmp_path, fixture("claude-transcript-sibling-worktree.jsonl"))
+    trail = compat.work_trail(compat.transcript_path(sid, env))
+    assert trail.cwd == MAIN
+    assert trail.paths == (WT, f"{MAIN}/.claude/docs/SHOP-12-spec.md", f"{WT}/src", f"{WT}/src/cart.py", MAIN)
+
+
+def _line(kind="user", cwd="/a", tools=(), side=False):
+    content = [{"type": "tool_use", "id": "t", "name": name, "input": args} for name, args in tools]
+    return json.dumps({"type": kind, "cwd": cwd, "isSidechain": side, "message": {"content": content}})
+
+
+def test_work_trail_counts_a_shell_move_where_it_happened(tmp_path):
+    text = "\n".join([
+        _line(cwd="/a"),
+        _line("assistant", "/a", [("Bash", {"command": "git -C /p log && cd ~/w"})]),
+        _line(cwd="/b"),
+        _line("assistant", "/b", [("Edit", {"file_path": "relative.py"}), ("NotebookEdit", {"notebook_path": "/n.ipynb"})]),
+    ]) + "\n"
+    env, sid = _transcript(tmp_path, text)
+    home = str(tmp_path / "home")
+    trail = compat.work_trail(compat.transcript_path(sid, env), home=home)
+    # Newest first: the notebook, the move to /b (on the line after the call that made it), then that call's
+    # targets in reverse. A relative path isn't a target.
+    assert trail.cwd == "/b"
+    assert trail.paths == ("/n.ipynb", "/b", home + "/w", "/p")
+    assert compat.work_trail(compat.transcript_path(sid, env), limit=2, home=home).paths == ("/n.ipynb", "/b")
+
+
+def test_work_trail_survives_unparsable_commands_and_missing_files(tmp_path):
+    text = _line("assistant", "/a", [("Bash", {"command": "echo 'unterminated && cd /x"}), ("Bash", {"command": 7})])
+    env, sid = _transcript(tmp_path, text + "\n")
+    assert compat.work_trail(compat.transcript_path(sid, env)) == compat.Trail("/a", ())
+    assert compat.work_trail(tmp_path / "gone.jsonl") == compat.Trail(None, ())
+
+
+def test_work_trail_ignores_paths_in_other_tools_arguments(tmp_path):
+    # An MCP tool's `path` is its own business (an API path, say), not a file the session works on.
+    text = _line("assistant", "/a", [("mcp__host__get", {"path": "/repositories/ws/shop/pullrequests"}),
+                                     ("Glob", {"pattern": "*.py", "path": "/w/src"})])
+    env, sid = _transcript(tmp_path, text + "\n")
+    assert compat.work_trail(compat.transcript_path(sid, env)).paths == ("/w/src",)
+
+
 def test_transcript_cwd_gives_up_past_the_read_cap(tmp_path):
     line = json.dumps({"type": "user", "cwd": "/home/u/w", "message": {}})
     env, sid = _transcript(tmp_path, line + "\n" + "x" * 2_000 + "\n")

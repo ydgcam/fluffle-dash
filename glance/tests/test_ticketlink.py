@@ -99,6 +99,20 @@ def test_session_links_by_where_it_works_now_not_where_it_launched():
     assert build(repos, [_session("/r")], None, None, None).of_session == {"s1": "DEMO-1"}  # no transcript cwd yet
 
 
+def test_session_links_by_the_worktree_its_tool_calls_aim_at():
+    # start-ticket again, as it really runs: the shell never leaves the main clone (Claude Code resets `cd` outside the
+    # session's working directories), so the sibling worktree shows up only in the paths its tool calls aim at.
+    repos = [_repo(("/r", "DEMO-1-cart"), ("/r-DEMO-2", "DEMO-2-fix"))]
+    s = dataclasses.replace(_session("/r"), work_cwd="/r",
+                            work_paths=("/r-DEMO-2", "/r/.claude/docs/DEMO-2-spec.md", "/r-DEMO-2/src/a.py", "/r"))
+    assert build(repos, [s], None, None, None).of_session == {"s1": "DEMO-2"}
+    # The newest path in a worktree wins. A worktree's own .claude/ (specs, notes) and paths in no worktree don't count.
+    back = dataclasses.replace(s, work_paths=("/tmp/x", "/r/.claude/docs/a.md", "/r/app.py", "/r-DEMO-2/src/a.py"))
+    assert build(repos, [back], None, None, None).of_session == {"s1": "DEMO-1"}
+    stray = dataclasses.replace(s, work_paths=("/tmp/x", "/r/.claude/docs/a.md"))
+    assert build(repos, [stray], None, None, None).of_session == {"s1": "DEMO-1"}  # falls back to the shell's cwd
+
+
 def test_build_review_without_ticket_pr_matches_title():
     idx = build(None, None, None, [_review("ws/shop", 9, "DEMO-2: fix")], TicketPrs(frozenset({"DEMO-2"}), ()))
     assert idx.reviews == {"DEMO-2": (("ws/shop", 9),)}

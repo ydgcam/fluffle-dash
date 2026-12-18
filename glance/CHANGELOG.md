@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3 (2026-12-18)
+
+- naill down ticket reporting issue
+
 ## 0.2.2 (2026-12-16)
 
 - The ticket next to a session follows where the session works now, read from its transcript, not the directory it

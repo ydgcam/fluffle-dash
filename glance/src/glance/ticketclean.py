@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from glance import dockerops
 from glance.sources.containers import Container
 from glance.sources.sessions import Session
-from glance.sources.worktrees import RepoTrees
+from glance.sources.worktrees import RepoTrees, session_tree
 from glance.sprint_flags import PullRequest, TicketPrs
 from glance.ticketlink import TicketIndex, worktree_for
 
@@ -193,8 +193,9 @@ def plan(
                 blocked_trees.setdefault(tree, f"container can't be removed: {step.blocked}")
             container_steps.append(step)
         for session in sessions:
-            # Where it launched or where it works now: start-ticket sessions launch in the main clone.
-            tree = _owner(session.work_cwd, all_trees, mine) or _owner(session.cwd, all_trees, mine)
+            # Where it works now or where it launched: start-ticket sessions launch in the main clone.
+            working = session_tree(session, all_trees)
+            tree = (mine.get(working) if working else None) or _owner(session.cwd, all_trees, mine)
             if tree is None:
                 continue
             blocked = _session_block(session)

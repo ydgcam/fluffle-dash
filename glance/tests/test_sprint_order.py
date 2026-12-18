@@ -8,9 +8,9 @@ from glance.sprint_order import arrange, ordered_keys
 NOW = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
 
 
-def issue(key, status="To Do", category="new", days=None):
+def issue(key, status="To Do", category="new", days=None, priority=None):
     since = NOW - timedelta(days=days) if days is not None else None
-    return Issue(key, "s", status, category, "Story", None, None, (), since=since)
+    return Issue(key, "s", status, category, "Story", priority, None, (), since=since)
 
 
 def group(issues):
@@ -82,6 +82,16 @@ def test_key_sort_is_numeric_and_summary_sort_ignores_case():
     named = [Issue("D-1", "beta", "To Do", "new", "Story", None, None, ()),
              Issue("D-2", "Alpha", "To Do", "new", "Story", None, None, ())]
     assert keys(arrange(group(named), {}, Sort("summary"), False, NOW))[0] == ["D-2", "D-1"]
+
+
+def test_priority_sort_highest_first_ties_in_status_order_missing_last():
+    issues = [issue("D-1", "Done", "done", priority="High"), issue("D-2"), issue("D-3", priority="Low"),
+              issue("D-4", "In Progress", "indeterminate", priority="Highest"), issue("D-5", priority="High"),
+              issue("D-6", priority="Custom")]
+    order = lambda sort: keys(arrange(group(issues), {}, sort, False, NOW))[0]  # noqa: E731
+    # An unlisted name (Custom) ranks as medium; no priority sorts last either way.
+    assert order(Sort("priority", True)) == ["D-4", "D-5", "D-1", "D-6", "D-3", "D-2"]
+    assert order(Sort("priority")) == ["D-3", "D-6", "D-5", "D-1", "D-4", "D-2"]
 
 
 def test_grouping_keeps_any_column_sort_inside_each_repo():

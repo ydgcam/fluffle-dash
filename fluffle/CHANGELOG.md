@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8 (2026-12-18)
+
+- nail down ticket reporting issue
+
 ## 0.1.7 (2026-12-16)
 
 - `compat.transcript_cwd()` (with `transcript_path()` and `last_cwd()`): where a session works now, from the latest

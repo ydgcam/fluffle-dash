@@ -158,6 +158,15 @@ def test_plan_session_launched_elsewhere_but_working_in_the_worktree_blocks_it()
     assert wt_step.blocked
 
 
+def test_plan_session_whose_tool_calls_work_in_the_worktree_blocks_it():
+    # The shell stays in the main clone; the session edits the worktree by absolute path.
+    working = dataclasses.replace(session(cwd=MAIN, activity="busy"), work_cwd=MAIN, work_paths=(WT + "/src/a.py",))
+    [p] = setup(sessions=[working])
+    session_step, wt_step = p.steps
+    assert "busy" in session_step.blocked
+    assert wt_step.blocked
+
+
 def test_plan_session_launched_in_the_worktree_still_counts_after_it_moves_away():
     moved = dataclasses.replace(session(activity="busy"), work_cwd="/elsewhere")
     [p] = setup(sessions=[moved])

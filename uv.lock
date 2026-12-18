@@ -236,7 +236,7 @@ wheels = [
 
 [[package]]
 name = "fluffle"
-version = "0.1.7"
+version = "0.1.8"
 source = { editable = "fluffle" }
 dependencies = [
     { name = "mcp" },
@@ -282,7 +282,7 @@ dev = [
 
 [[package]]
 name = "glance"
-version = "0.2.2"
+version = "0.2.3"
 source = { editable = "glance" }
 dependencies = [
     { name = "fluffle" },

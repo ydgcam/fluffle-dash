@@ -8,6 +8,7 @@ from rich.cells import cell_len, set_cell_size
 from rich.text import Text
 
 from fluffle.common import clean, tilde  # noqa: F401 (re-exported)
+from glance.priority import LABEL as PRIORITY_LABEL, rank as priority_rank
 from glance.snapshot import Snapshot
 from glance.sources.available import AvailableView
 from glance.sources.jira_sprint import Issue, Sprint, SprintView, days_left
@@ -260,8 +261,8 @@ def sprint_body(view: SprintView | None, error: str | None, width: int, now: dat
                 shown: list[str] | None = None, linked: frozenset[str] | None = None) -> Text:
     """Each open sprint: header, progress bar and its issues in display order (selected one reversed).
 
-    A row is key, status, time in status, repo (dropped below REPO_MIN_WIDTH), summary. Grouped by repo, each repo
-    gets a dim `name · count` line. A flagged issue's status reads `current→suggested`; order is by the real status.
+    A row is key, priority marker, status, time in status, repo (dropped below REPO_MIN_WIDTH), summary. Grouped by
+    repo, each repo gets a dim `name · count` line. A flagged issue's status reads `current→suggested`; order is by the real status.
     The sort column's header carries the arrow. `shown`, when given, is filled with the ids of the columns drawn.
     `linked` None leaves the layout alone; any set (even empty) shifts every line right by LINK_LEAD, and rows whose key
     is in it carry LINK_MARK there.
@@ -288,10 +289,11 @@ def sprint_body(view: SprintView | None, error: str | None, width: int, now: dat
     cells = [_repo_cell(i.key, repos) for i in issues]
     cap = REPO_CAP + REPO_ELSEWHERE_EXTRA if any("↗" in c for c in cells) else REPO_CAP
     repo_w = _col(cells + [_marked("repo", mark)], cap) if show_repo else 0
-    head_cells = [("key", key_w), ("status", status_w), ("age", age_w), *([("repo", repo_w)] if repo_w else []),
-                  ("summary", 0)]
+    head_cells = [("key", key_w), (PRIORITY_LABEL, 1), ("status", status_w), ("age", age_w),
+                  *([("repo", repo_w)] if repo_w else []), ("summary", 0)]
     if shown is not None:
-        shown[:] = [c[0] for c in head_cells]
+        ids = {c.label: c.id for c in cols.columns}
+        shown[:] = [ids[c[0]] for c in head_cells]
     for g in view.groups:
         if len(view.groups) > 1 or g.sprint is None:
             head = Text(clean(g.sprint.name) if g.sprint else "no sprint", style=f"bold {ACCENT}")
@@ -337,6 +339,9 @@ def _sprint_row(i: Issue, key_w: int, status_w: int, age_w: int, repo_w: int, ag
     key = clean(i.key)
     row = Text()
     row.append(fit(key, key_w), style=f"bold {ACCENT}")
+    row.append(GAP)
+    mark, mark_style = _priority(i.priority)
+    row.append(mark, style=mark_style)
     row.append(GAP)
     done_mark = i.category == "done"
     status_style = {"done": OK, "indeterminate": WARN}.get(i.category, "")
@@ -1218,10 +1223,6 @@ def _priority(name: str | None) -> tuple[str, str]:
     return "·", "dim"
 
 
-# Priority -> rank for sorting, highest first by default; a name not listed ranks as medium.
-_PRIORITY_RANK = {"blocker": 6, "highest": 5, "critical": 5, "high": 4, "medium": 3, "low": 2, "minor": 2,
-                  "lowest": 1, "trivial": 1}
-PRIORITY_LABEL = " "  # the priority marker's column has a blank header; sorted by it, the header is the arrow alone
 
 
 def _created_key(issue) -> float | None:
@@ -1233,8 +1234,7 @@ def _created_key(issue) -> float | None:
 AVAILABLE_COLUMNS = Columns((
     Column("rank", ""),  # the JQL's own order (ORDER BY Rank): the default, with no header cell
     Column("key", "key", key=key_order),
-    Column("priority", PRIORITY_LABEL, desc=True,
-           key=lambda i: _PRIORITY_RANK.get(clean(i.priority).lower(), 3) if i.priority else None),
+    Column("priority", PRIORITY_LABEL, desc=True, key=lambda i: priority_rank(i.priority)),
     Column("type", "type", key=lambda i: clean(i.type).casefold()),
     Column("summary", "summary", key=lambda i: clean(i.summary).casefold()),
     Column("age", "age", desc=True, key=_created_key),

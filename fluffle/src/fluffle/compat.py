@@ -7,7 +7,8 @@ change in any release:
 - `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set) `projects["<dir>"].hasTrustDialogAccepted`: workspace trust (fluffle.trust).
 - `CLAUDE_CODE_SESSION_ID`: the session id in an MCP server's environment (fluffle.mcp_server).
 - `<config dir>/projects/*/<sid>.jsonl`: a session's transcript, whose presence means `--resume` works (bigbun).
-  Its latest main-thread line's `cwd` is where the session works now (glance's session-to-ticket links).
+  Its latest main-thread line's `cwd` is where the session's shell is now, and its assistant lines' `tool_use` inputs
+  (`file_path`, `path`, `notebook_path`, Bash `command`) are where it works (glance's session-to-ticket links).
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
 
@@ -19,9 +20,11 @@ its fixtures are what changes.
 import json
 import os
 import re
+import shlex
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 # The Claude Code release these touchpoints were last checked against (`claude --version`).
 TESTED_WITH = "2.1.341"
@@ -152,25 +155,119 @@ def _cwd_of(line: bytes) -> str | None:
     return cwd if isinstance(cwd, str) and cwd.startswith("/") else None
 
 
+def _lines_back(path: Path, cap: int):
+    """The transcript's non-blank lines, newest first, reading back from the end at most `cap` bytes. Raises OSError."""
+    with open(path, "rb") as f:
+        end = f.seek(0, os.SEEK_END)
+        pos, carry = end, b""
+        while pos > 0 and end - pos < cap:
+            step = min(TRANSCRIPT_CHUNK, pos, cap - (end - pos))
+            pos -= step
+            f.seek(pos)
+            lines = (f.read(step) + carry).split(b"\n")
+            carry = lines.pop(0) if pos > 0 else b""  # may start mid-line: finish it with the next chunk
+            for line in reversed(lines):
+                if line.strip():
+                    yield line
+
+
 def last_cwd(path: Path, cap: int = TRANSCRIPT_CAP) -> str | None:
     """The `cwd` of the transcript's latest main-thread line that has one: where the session's shell is now, which
     `claude agents --json` (the launch directory) doesn't follow. Reads back from the end, at most `cap` bytes."""
     try:
-        with open(path, "rb") as f:
-            end = f.seek(0, os.SEEK_END)
-            pos, carry = end, b""
-            while pos > 0 and end - pos < cap:
-                step = min(TRANSCRIPT_CHUNK, pos, cap - (end - pos))
-                pos -= step
-                f.seek(pos)
-                lines = (f.read(step) + carry).split(b"\n")
-                carry = lines.pop(0) if pos > 0 else b""  # may start mid-line: finish it with the next chunk
-                for line in reversed(lines):
-                    if line.strip() and (cwd := _cwd_of(line)):
-                        return cwd
+        for line in _lines_back(path, cap):
+            if cwd := _cwd_of(line):
+                return cwd
     except OSError:
         return None
     return None
+
+
+class Trail(NamedTuple):
+    cwd: str | None  # last_cwd: where the session's shell is now
+    paths: tuple[str, ...]  # absolute paths it aimed at or moved to, newest first
+
+
+TRAIL_LIMIT = 32
+TRAIL_CAP = 1024 * 1024  # paths older than this many bytes back say little about where the session works now
+_PATH_ARGS = ("file_path", "path", "notebook_path")  # Read/Write/Edit, Grep/Glob, NotebookEdit
+_FILE_TOOLS = {"Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob"}  # MCP tools' `path` isn't a file
+_SHELL_OPS = {"&&", "||", ";", "|", "(", "&", ";;"}
+
+
+def _command_paths(command: str, home: str | None) -> list[str]:
+    """The directories a Bash command moves to or points git at (`cd X`, `git -C X`), in order; absolute only."""
+    try:
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        words = list(lex)
+    except ValueError:
+        return []
+    out = []
+    for i, word in enumerate(words[:-1]):
+        prev = words[i - 1] if i else None
+        moves = word == "cd" and (prev is None or prev in _SHELL_OPS)
+        if moves or (word == "-C" and prev in ("git", "/usr/bin/git")):
+            target = words[i + 1]
+            if target == "~" or target.startswith("~/"):
+                target = (home or os.path.expanduser("~")) + target[1:]
+            if target.startswith("/"):
+                out.append(target)
+    return out
+
+
+def _tool_paths(entry: dict, home: str | None) -> list[str]:
+    """The absolute paths an assistant line's tool calls aim at, in call order."""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if entry.get("type") != "assistant" or not isinstance(content, list):
+        return []
+    out = []
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "tool_use" or not isinstance(block.get("input"), dict):
+            continue
+        args = block["input"]
+        if block.get("name") in _FILE_TOOLS:
+            out += [v for k in _PATH_ARGS if isinstance(v := args.get(k), str) and v.startswith("/")]
+        if block.get("name") == "Bash" and isinstance(args.get("command"), str):
+            out += _command_paths(args["command"], home)
+    return out
+
+
+def work_trail(path: Path, cap: int = TRANSCRIPT_CAP, limit: int = TRAIL_LIMIT, trail_cap: int = TRAIL_CAP,
+               home: str | None = None) -> Trail:
+    """Where the session's shell is now (last_cwd) and, newest first, the paths its main thread worked on: what its
+    tool calls aimed at (file paths, `cd X`, `git -C X`) and each move of its shell, ranked where the move shows.
+
+    A session can work in a folder its shell never enters: Claude Code resets `cd` outside its working directories, so
+    a sibling worktree shows up only as tool-call paths. Stops at `limit` paths, or once the cwd is known and
+    `trail_cap` bytes are read."""
+    cwd: str | None = None
+    newer: str | None = None  # the cwd of the newer line just read
+    paths: list[str] = []
+    seen = 0
+    try:
+        for line in _lines_back(path, cap):
+            seen += len(line) + 1
+            if cwd is not None and (len(paths) >= limit or seen > trail_cap):
+                break
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or entry.get("isSidechain") is True:
+                continue
+            here = entry.get("cwd")
+            if isinstance(here, str) and here.startswith("/"):
+                if cwd is None:
+                    cwd = here
+                if newer is not None and here != newer:
+                    paths.append(newer)  # the shell moved to `newer` after this line
+                newer = here
+            paths += reversed(_tool_paths(entry, home))
+    except OSError:
+        return Trail(None, ())
+    return Trail(cwd, tuple(paths[:limit]))
 
 
 def transcript_cwd(sid: str, env=None, cap: int = TRANSCRIPT_CAP) -> str | None:

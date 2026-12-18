@@ -22,7 +22,8 @@ class Session:
     started_at: float | None
     pid: int | None
     agent_id: str = ""  # `claude agents` short id ("id"); what `claude attach` / `claude stop` take
-    work_cwd: str | None = None  # where it works now (its transcript's latest cwd); `cwd` is where it launched
+    work_cwd: str | None = None  # where its shell is now (its transcript's latest cwd); `cwd` is where it launched
+    work_paths: tuple[str, ...] = ()  # what its recent tool calls aimed at and where its shell moved, newest first
 
 
 @dataclass(frozen=True)
@@ -92,13 +93,14 @@ def _fluffle_note(e: client.DaemonError) -> str:
 
 
 class WorkDirs:
-    """Each session's working directory now, from its transcript's tail; a transcript is re-read only when it changed."""
+    """Where each session works now (compat.work_trail of its transcript's tail); a transcript is re-read only when it
+    changed."""
 
     def __init__(self, env=None):
         self._env = env
-        self._cache: dict[str, tuple[Path, tuple[int, int], str | None]] = {}
+        self._cache: dict[str, tuple[Path, tuple[int, int], compat.Trail]] = {}
 
-    def __call__(self, sid: str) -> str | None:
+    def __call__(self, sid: str) -> compat.Trail | None:
         hit = self._cache.get(sid)
         path = hit[0] if hit else compat.transcript_path(sid, self._env)
         if path is None:
@@ -111,9 +113,9 @@ class WorkDirs:
         stamp = (st.st_mtime_ns, st.st_size)
         if hit and hit[1] == stamp:
             return hit[2]
-        cwd = compat.last_cwd(path)
-        self._cache[sid] = (path, stamp, cwd)
-        return cwd
+        trail = compat.work_trail(path)
+        self._cache[sid] = (path, stamp, trail)
+        return trail
 
     def keep(self, sids: set[str]) -> None:
         """Forget sessions that are gone."""
@@ -124,14 +126,18 @@ class WorkDirs:
 _WORK_DIRS = WorkDirs()
 
 
-def _with_work_dirs(sessions: list[Session], work_dir: Callable[[str], str | None]) -> list[Session]:
+def _with_work_dirs(sessions: list[Session], work_dir: Callable[[str], compat.Trail | None]) -> list[Session]:
     if isinstance(work_dir, WorkDirs):
         work_dir.keep({s.session_id for s in sessions})
-    return [replace(s, work_cwd=work_dir(s.session_id)) for s in sessions]
+    out = []
+    for s in sessions:
+        trail = work_dir(s.session_id)
+        out.append(replace(s, work_cwd=trail.cwd, work_paths=trail.paths) if trail else s)
+    return out
 
 
 async def fetch_sessions(runner: Runner = run, roster_call: Callable[[], dict] | None = None,
-                         work_dir: Callable[[str], str | None] = _WORK_DIRS) -> SessionsView:
+                         work_dir: Callable[[str], compat.Trail | None] = _WORK_DIRS) -> SessionsView:
     """List sessions via the claude CLI, with where each works now, labelled from the fluffled roster."""
     if roster_call is None:
         def roster_call() -> dict:

@@ -243,6 +243,27 @@ def worktree_for(path: str, worktree_paths: Iterable[str]) -> str | None:
     return best
 
 
+def _in_notes(path: str, tree: str) -> bool:
+    """Whether `path` sits in its worktree's own `.claude/` (specs and notes, kept in the main clone for every ticket)."""
+    return os.path.relpath(os.path.normpath(path), tree).split(os.sep)[0] == ".claude"
+
+
+def session_tree(session: Session, worktree_paths: Iterable[str]) -> str | None:
+    """The worktree (normalized) a session works in now, or None.
+
+    The newest of its `work_paths` that lands in a worktree, outside that worktree's `.claude/`; else the worktree of
+    its shell's cwd (or launch directory). Its shell can stay in the main clone while its tool calls work in a sibling
+    worktree, since Claude Code resets `cd` outside the session's working directories.
+    """
+    trees = list(worktree_paths)
+    for path in session.work_paths:
+        hit = worktree_for(path, trees)
+        if hit is not None and not _in_notes(path, hit):
+            return hit
+    where = session.work_cwd or session.cwd
+    return worktree_for(where, trees) if where else None
+
+
 def session_counts(repos: list[RepoTrees], sessions: list[Session]) -> dict[str, int]:
     """Worktree path -> live sessions at or below it; the deepest worktree wins."""
     trees = {
@@ -252,10 +273,7 @@ def session_counts(repos: list[RepoTrees], sessions: list[Session]) -> dict[str,
     }
     counts: dict[str, int] = {}
     for s in sessions:
-        cwd = s.work_cwd or s.cwd
-        if not cwd:
-            continue
-        best = worktree_for(cwd, trees)
+        best = session_tree(s, trees)
         if best is not None:
             key = trees[best]
             counts[key] = counts.get(key, 0) + 1
