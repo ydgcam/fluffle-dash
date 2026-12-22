@@ -61,6 +61,10 @@ perform them.
   user would write to a colleague: plain, specific, kind, no AI
   attribution, no chat personality.
 - **Never commit anything.**
+- **Every brief names the instruction files.** Phase 0 lists them from
+  `repo_path`, and they go into every subagent brief, to read and
+  follow first. The review worktree sits outside the workspace tree, so
+  a subagent working there gets none of them on its own.
 - **The user approves; the skill doesn't.** If the user says "approve
   it", say that this skill only posts comments and point them to the
   PR's approve button.
@@ -130,6 +134,13 @@ perform them.
    Exit 1 (not ignored) → say so and ask where the review should go
    before Phase 1.
 
+6. List the instruction files (section 4 of `workspace.md`) from
+   `repo_path` and its parent directories, plus the user's global
+   ones, and read them yourself. Take them from `repo_path`, never from
+   the review worktree: under `~/.cache` it has no parent directories'
+   files and no ignored ones, and a relative pointer in a repo's
+   `CLAUDE.md` leads nowhere from there.
+
 ## The pipeline
 
 1. **Fetch + check out** — one `general-purpose` subagent.
@@ -154,6 +165,9 @@ Spawn one `general-purpose` subagent with roughly this brief:
 > tracker.
 >
 > **Profile notes** (follow them): <paste the notes>
+>
+> **Instruction files** (read and follow them first, along with any
+> file they import or point to): <list>
 >
 > **Steps:**
 >
@@ -227,8 +241,9 @@ user what it found and stop.
 - Do not bundle dimensions into one fork even when one looks likely to be
   N/A.
 
-Each fork gets the context path, the diff path, the worktree path, and this
-return contract. The tests lens also gets `<service>` (or "none"), whether
+Each fork gets the instruction files to read and follow first, the
+context path, the diff path, the worktree path, and this return
+contract. The tests lens also gets `<service>` (or "none"), whether
 its conf sets `test_cmd`, and `repo_path`:
 
 > Return a JSON list of findings, nothing else, no file writes:
@@ -276,7 +291,7 @@ The lenses:
 4. **Tests** (`general-purpose`) — do the changed behaviors have tests,
    and do the tests assert the behavior rather than the mock? Then run
    the tests where practical:
-   - find the test command from the repo's CLAUDE.md/AGENTS.md, README,
+   - find the test command from the instruction files, README,
      and manifests (package.json, composer.json, Makefile, pyproject);
    - run the tests that cover the changed files, from `<worktree>`;
    - installed dependencies may be symlinked from `<repo_path>`
@@ -298,9 +313,10 @@ The lenses:
      the command instead.
    Return findings, plus one extra item
    `{"lens": "tests", "severity": "info", "ran": "<command or none>", "result": "<pass/fail counts, or why not run>"}`.
-5. **Conventions and fit** (`Explore`) — read the CLAUDE.md/AGENTS.md
-   files from the repo root down to each changed file's directory, the
-   profile notes, and two or three neighboring files of the same kind.
+5. **Conventions and fit** (`Explore`) — read the instruction files,
+   any CLAUDE.md/AGENTS.md in the worktree from the repo root down to
+   each changed file's directory, the profile notes, and two or three
+   neighboring files of the same kind.
    Flag where the PR departs from how this codebase already does
    things (naming, layering, error handling, reuse of existing helpers
    rather than new copies), and dead or duplicated code. Style a
@@ -321,8 +337,9 @@ something other than the contract, or returned a bare empty list.
 
 ## Phase 3 — dispatch the verify-and-write subagent
 
-Spawn one `general-purpose` subagent with the context path, the merged
-findings, and this brief:
+Spawn one `general-purpose` subagent with the instruction files to read
+and follow first, the context path, the merged findings, and this
+brief:
 
 > **Task:** Verify every finding, then write the review.
 >

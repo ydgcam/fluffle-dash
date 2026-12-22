@@ -34,6 +34,11 @@ perform them.
   Every command, file path, subagent brief, test run and browser check
   targets that workspace. Tests and served pages go through
   `"${CLAUDE_PLUGIN_ROOT}/bin/wt-serve"`.
+- **Read the instruction files, and pass them on.** Once Step 4 picks
+  the workspace, read the CLAUDE.md and AGENTS.md files that apply to it
+  (section 4 of `workspace.md`). Start every subagent brief, including
+  hand-offs through superpowers skills, by listing them for the
+  subagent to read and follow first.
 - **Reach for superpowers freely.** `brainstorming`,
   `systematic-debugging`, `writing-plans`, `subagent-driven-development`,
   `executing-plans`, `test-driven-development`,
@@ -221,12 +226,16 @@ Confirm with `git -C <workspace> rev-parse --abbrev-ref HEAD`. If the
 workspace is a worktree, also check `"${CLAUDE_PLUGIN_ROOT}/bin/wt-serve" ls` for a container
 already serving it, and note its URL for Step 5.
 
+Then read the workspace's instruction files (section 4 of
+`workspace.md`): the `cd` in Step 2 didn't load them.
+
 ---
 
 ## Step 5 — Reconstruct the current status
 
 Run every lookup below in the workspace from Step 4
-(`git -C <workspace> …`), and tell subagents its path. Now that you're
+(`git -C <workspace> …`), and tell subagents its path and the
+instruction files to read first. Now that you're
 on the branch, pull together a snapshot of what's
 already been done. This is the reason the skill exists — the user is
 picking up context they lost and needs it back before deciding what
@@ -365,8 +374,8 @@ Step 4 workspace, including tests and served pages (section 5 of
   cap below 400. If a source is N/A the fork still reports N/A — that's
   independent evidence, not a skip. Single-thread only when the
   investigation genuinely touches one source — state explicitly and
-  why. Give each fork what Step 5 already established so it doesn't
-  redo it.
+  why. Give each fork the instruction files to read first, and what
+  Step 5 already established so it doesn't redo it.
 - **Revise the spec** → mirror Step 6. Invoke
   `superpowers:brainstorming` if the design has real open questions.
   Edit the existing spec in place rather than creating a new one,

@@ -38,6 +38,11 @@ other way.
   Every command, file path, subagent brief, test run and browser check
   targets that workspace. Tests and served pages go through
   `"${CLAUDE_PLUGIN_ROOT}/bin/wt-serve"`.
+- **Read the instruction files, and pass them on.** Once Step 3 picks
+  the workspace, read the CLAUDE.md and AGENTS.md files that apply to it
+  (section 4 of `workspace.md`). Start every subagent brief, including
+  hand-offs through superpowers skills, by listing them for the
+  subagent to read and follow first.
 - **Reach for superpowers freely.** `brainstorming`,
   `systematic-debugging`, `writing-plans`, `subagent-driven-development`,
   `executing-plans`, `test-driven-development`,
@@ -158,7 +163,9 @@ The outcome is one of:
   another branch checked out): leave it exactly as it is. Step 4
   creates a ticket worktree instead.
 
-Announce the choice in one line with the reason and the path.
+Announce the choice in one line with the reason and the path. Then
+read the workspace's instruction files (section 4 of `workspace.md`):
+the `cd` in Step 2 didn't load them.
 
 Never stash, commit, reset or switch branches in a busy main checkout
 to make room. Another session or the user may be partway through that
@@ -294,7 +301,8 @@ the investigation. **Fan-out is mandatory: one fork per data source.**
 - Single-thread only when the investigation genuinely touches one
   source — state explicitly and why.
 
-Every fork gets the workspace path, reads only there, and changes
+Every fork gets the workspace path and the instruction files to read
+first (section 4 of `workspace.md`), reads only there, and changes
 nothing.
 
 Aim for enough understanding to write a spec — not to solve the whole
@@ -417,7 +425,7 @@ the app as section 5 of `workspace.md` says. In a worktree, that means
 `wt-serve up` once, then `wt-serve test <service> <worktree>`, never
 plain `wt-serve test <service>`: that one tests the main checkout's
 code. Tell implementer subagents the same, along with the workspace
-path. If verification
+path and the instruction files to read first. If verification
 catches something broken, invoke `superpowers:systematic-debugging`
 rather than patching by feel.
 

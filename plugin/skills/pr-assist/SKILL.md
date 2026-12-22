@@ -35,6 +35,10 @@ perform them.
   read the code the reviewers commented on. Phase 1b picks that
   workspace (`${CLAUDE_PLUGIN_ROOT}/ticket-kit/workspace.md`) and never disturbs a
   busy main checkout to get it.
+- **Every brief names the instruction files.** The CLAUDE.md and
+  AGENTS.md files that apply to `repo_path` (section 4 of
+  `workspace.md`) go into every subagent brief, to read and follow
+  first. The Phase 2 forks are `Explore`, which starts with none.
 
 ## Phase 0 — resolve the profile (orchestrator)
 
@@ -67,9 +71,12 @@ and the profile, settle before Phase 1:
   local clone, ask.
 - the ticket's current status, for the review-status move after
   Phase 1.
+- the instruction files: list the CLAUDE.md and AGENTS.md files that
+  apply to `repo_path` (section 4 of `workspace.md`), and read them
+  yourself.
 
-Pass `{repo}` (or the notes' repo list), `repo_path` and `me` into the
-Phase 1 brief.
+Pass `{repo}` (or the notes' repo list), `repo_path`, `me` and the
+instruction files into the Phase 1 brief.
 
 ## The pipeline
 
@@ -106,6 +113,9 @@ substituting the ticket, adapter path and notes):
 > the workspace, and naming quirks):
 >
 > <paste the profile notes>
+>
+> **Instruction files** (read and follow them first, along with any
+> file they import or point to): <list>
 >
 > **Steps:**
 >
@@ -235,6 +245,8 @@ Each subagent's brief:
 > code and characterize what the reviewer is actually asking for.
 >
 > **Inputs:**
+> - The instruction files to read and follow first, along with any
+>   file they import or point to: <list>
 > - The item JSON (id, kind, author, text, inline location, parent_id
 >   if it's a reply, resolved flag).
 > - PR context: `code_path` (the checkout of the PR's source branch;
@@ -303,6 +315,8 @@ original inventory.
 > **Task:** Write the plan doc for addressing the PR feedback.
 >
 > **Inputs:**
+> - The instruction files to read and follow first, along with any
+>   file they import or point to: <list>
 > - The inventory JSON at `<inventory_path>`.
 > - The map of per-item analyses assembled from phase 2.
 > - `code_path` (the checkout of the PR's source branch) for any code
