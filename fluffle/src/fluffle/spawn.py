@@ -10,8 +10,10 @@ launch goes ahead, the dialog then showing as usual); then the pane starts, with
 and `--name` to the member name. The new session is found in fluffled's session listing by that id, or, where a
 mode's command drops its arguments, by its pid descending from the new pane's shell. It is then invited like any
 other session, by default with a briefing of the fluffle's history so far (fluffle.brief), which fluffled
-delivers framed after the welcome. A session that never shows up within the timeout is left running and reported, to be invited by
-hand.
+delivers framed after the welcome. A starter prompt, when given, never goes on claude's command line: it rides
+along with the invite and fluffled delivers it as an operator message after the welcome and briefing, so the new
+member starts with the fluffle's context. A session that never shows up within the timeout is left running and
+reported, to be invited by hand.
 
 tmux: the operator's own server, never fluffle's private one: TMUX and TMUX_PANE are dropped from the
 environment (inside the switchboard they point at fluffle's server), and FLUFFLE_SPAWN_TMUX_SOCKET can name
@@ -155,8 +157,11 @@ class Spawner:
         except Exception as e:  # noqa: BLE001 (trust is best effort; the dialog shows as usual)
             return trust.TrustResult(trust.ERROR, None, f"internal error: {type(e).__name__}")
 
-    def spawn(self, fluffle_id: int, mode: Mode, cwd: str, name: str, brief: bool = True) -> Outcome:
+    def spawn(self, fluffle_id: int, mode: Mode, cwd: str, name: str, brief: bool = True,
+              prompt: str | None = None) -> Outcome:
         name = normalize_name(name) or normalize_name(os.path.basename(cwd)) or "spawned"
+        prompt = prompt if prompt and prompt.strip() else None
+        lost = "; prompt not delivered" if prompt else ""
         st = self._state()
         if not any(f.get("id") == fluffle_id for f in st.get("fluffles", [])):
             raise LaunchError(f"no fluffle #{fluffle_id}")
@@ -183,11 +188,14 @@ class Spawner:
         found = self._wait_for(sid, pane_pid)
         if found is None:
             return Outcome(None, name, pane_id, label, result, False,
-                           f"the session did not show up within {self.join_timeout:.0f}s; invite it by hand")
+                           f"the session did not show up within {self.join_timeout:.0f}s; invite it by hand{lost}")
+        invite = {"op": "invite", "fluffle_id": fluffle_id, "sid": found, "name": name, "brief": brief}
+        if prompt:
+            invite["prompt"] = prompt
         try:
-            resp = self.call({"op": "invite", "fluffle_id": fluffle_id, "sid": found, "name": name, "brief": brief})
+            resp = self.call(invite)
         except (client.DaemonError, client.NotRunning) as e:
-            return Outcome(found, name, pane_id, label, result, False, clean(str(e))[:200])
+            return Outcome(found, name, pane_id, label, result, False, clean(str(e))[:200] + lost)
         return Outcome(found, str(resp.get("name") or name), pane_id, label, result, True)
 
     def _wait_for(self, sid: str, pane_pid: int | None) -> str | None:

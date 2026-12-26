@@ -121,7 +121,10 @@ root = "~/projects"
 fluffle spawn myfluffle                 # the first mode, at its root
 fluffle spawn myfluffle play -s toys    # play mode, in ~/projects/toys
 fluffle spawn myfluffle work -d ~/code/api --name api
+fluffle spawn myfluffle play -p "add a --dry-run flag to the importer"
 ```
+
+A **starter prompt** (`-p`/`--prompt`, or the optional step after the member name in the switchboard's `S`) is held by fluffled and delivered as a message from you once the session joins, after the welcome and the briefing. That way the new member starts with the fluffle's context. It never goes on `claude`'s command line. If the session doesn't join, the spawn notice says the prompt wasn't delivered.
 
 ## Statusline badge (optional)
 

@@ -614,11 +614,12 @@ def test_log_shows_edited_body():
 
 class FakeSpawner:
     def __init__(self, outcome=None, error=None):
-        self.calls, self.outcome, self.error = [], outcome, error
+        self.calls, self.prompts, self.outcome, self.error = [], [], outcome, error
 
-    def spawn(self, fluffle_id, mode, cwd, name, brief=True):
+    def spawn(self, fluffle_id, mode, cwd, name, brief=True, prompt=None):
         from fluffle import spawn
         self.calls.append((fluffle_id, mode, cwd, name, brief))
+        self.prompts.append(prompt)
         if self.error:
             raise spawn.LaunchError(self.error)
         return self.outcome or spawn.Outcome("sid-1", name, "%20", 'window 2 "x"', None, True)
@@ -700,3 +701,17 @@ def test_spawn_no_brief(tmp_path):
     sp = FakeSpawner()
     run_spawn(["spawn", "tooling", "play", "-d", str(tmp_path), "--no-brief"], sp)
     assert sp.calls[0][4] is False
+
+
+@pytest.mark.parametrize("flag", ["-p", "--prompt"])
+def test_spawn_passes_the_starter_prompt(tmp_path, flag):
+    sp = FakeSpawner()
+    code, _, err = run_spawn(["spawn", "tooling", "play", "-d", str(tmp_path), flag, "fix the spawn bug"], sp)
+    assert code == 0, err
+    assert sp.prompts == ["fix the spawn bug"]
+
+
+def test_spawn_without_a_prompt_passes_none(tmp_path):
+    sp = FakeSpawner()
+    run_spawn(["spawn", "tooling", "play", "-d", str(tmp_path)], sp)
+    assert sp.prompts == [None]
