@@ -340,3 +340,44 @@ def test_spawn_without_brief_asks_for_none():
     call = FakeCall([[{"sessionId": SID, "pid": 5002}]])
     make(run, call).spawn(3, PLAY, "/p", "p", brief=False)
     assert {"op": "invite", "fluffle_id": 3, "sid": SID, "name": "p", "brief": False} in call.ops
+
+
+# --- the starter prompt: held by fluffled and delivered after the welcome and briefing, never on claude's argv ----
+
+
+def test_spawn_hands_the_prompt_to_the_invite_and_keeps_it_off_the_command_line():
+    run = run_for()
+    call = FakeCall([[{"sessionId": SID, "pid": 5002}]])
+    out = make(run, call).spawn(3, PLAY, "/p", "p", prompt="fix the \"bug\" $HOME it's")
+    assert {"op": "invite", "fluffle_id": 3, "sid": SID, "name": "p", "brief": True,
+            "prompt": "fix the \"bug\" $HOME it's"} in call.ops
+    argv = command("/bin/zsh", PLAY, "/p", ["--session-id", SID, "--name", "p"], label="fluffle-spawn")
+    split = next(c for c in run.calls if c[1] == "split-window")
+    assert split[-len(argv):] == argv
+    assert not any("fix the" in word for c in run.calls for word in c)
+    assert out.joined
+
+
+@pytest.mark.parametrize("prompt", [None, "", "  \n "])
+def test_spawn_without_a_prompt_sends_none_to_the_invite(prompt):
+    run = run_for()
+    call = FakeCall([[{"sessionId": SID, "pid": 5002}]])
+    make(run, call).spawn(3, PLAY, "/p", "p", prompt=prompt)
+    invite = next(op for op in call.ops if op["op"] == "invite")
+    assert invite == {"op": "invite", "fluffle_id": 3, "sid": SID, "name": "p", "brief": True}
+
+
+def test_spawn_says_the_prompt_was_not_delivered_when_the_session_never_joins():
+    out = make(run_for(), FakeCall([[]]), clock=Clock(), join_timeout=30.0).spawn(3, PLAY, "/p", "p", prompt="go")
+    assert not out.joined and "prompt not delivered" in out.notice()
+
+
+def test_spawn_says_the_prompt_was_not_delivered_when_the_invite_is_refused():
+    call = FakeCall([[{"sessionId": SID, "pid": 5002}]], invite_error="no such fluffle")
+    out = make(run_for(), call).spawn(3, PLAY, "/p", "p", prompt="go")
+    assert not out.joined and "prompt not delivered" in out.notice()
+
+
+def test_spawn_without_a_prompt_does_not_mention_one_when_it_never_joins():
+    out = make(run_for(), FakeCall([[]]), clock=Clock(), join_timeout=30.0).spawn(3, PLAY, "/p", "p")
+    assert "prompt" not in out.notice()

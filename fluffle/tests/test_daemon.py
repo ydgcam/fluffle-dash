@@ -3355,6 +3355,47 @@ async def test_invite_without_brief_sends_only_the_welcome(h):
     assert "Fluffle history" not in text
 
 
+async def test_invite_with_prompt_delivers_it_after_the_welcome_and_briefing(h):
+    await setup_fluffle(h)
+    fid = (await ok(h, {"op": "state"}))["fluffles"][0]["id"]
+    await ok(h, {"op": "send", "sid": "s1", "to": "two", "kind": "status", "body": "trust helper built"})
+    await ok(h, {"op": "invite", "fluffle_id": fid, "sid": "s3", "name": "three", "brief": True,
+                 "prompt": "fix the spawn regression"})
+    text = (await ok(h, {"op": "drain", "sid": "s3"}))["text"]
+    welcome = text.index("You joined fluffle tooling as three")
+    briefing = text.index("End of fluffle history")
+    prompt = text.index("fix the spawn regression")
+    assert welcome < briefing < prompt, text
+    header = text[:prompt].rsplit("[fluffle message", 1)[1]
+    assert "· from operator · fluffle tooling]" in header, text
+
+
+async def test_invite_with_prompt_and_no_brief_delivers_it_after_the_welcome(h):
+    await setup_fluffle(h)
+    fid = (await ok(h, {"op": "state"}))["fluffles"][0]["id"]
+    await ok(h, {"op": "invite", "fluffle_id": fid, "sid": "s3", "name": "three", "prompt": "fix it"})
+    text = (await ok(h, {"op": "drain", "sid": "s3"}))["text"]
+    assert "Fluffle history" not in text
+    assert text.index("You joined fluffle tooling as three") < text.index("fix it")
+    assert "· from operator · fluffle tooling]" in text
+
+
+@pytest.mark.parametrize("extra", [{}, {"prompt": None}, {"prompt": "  \n "}])
+async def test_invite_without_prompt_sends_only_the_welcome_and_briefing(h, extra):
+    await setup_fluffle(h)
+    fid = (await ok(h, {"op": "state"}))["fluffles"][0]["id"]
+    await ok(h, {"op": "invite", "fluffle_id": fid, "sid": "s3", "name": "three", "brief": True, **extra})
+    assert [m.sender for m in h.store.pending_to("s3")] == ["fluffled", "fluffled"]
+    assert "from operator" not in (await ok(h, {"op": "drain", "sid": "s3"}))["text"]
+
+
+async def test_prompt_must_be_a_string(h):
+    fid = (await ok(h, {"op": "new_fluffle", "name": "tooling"}))["fluffle_id"]
+    r = await h.call({"op": "invite", "fluffle_id": fid, "sid": "s1", "name": "one", "prompt": 5})
+    assert r["ok"] is False and "prompt" in r["error"]
+    assert h.store.member("s1") is None
+
+
 async def test_brief_must_be_a_bool(h):
     fid = (await ok(h, {"op": "new_fluffle", "name": "tooling"}))["fluffle_id"]
     r = await h.call({"op": "invite", "fluffle_id": fid, "sid": "s1", "name": "one", "brief": "yes"})

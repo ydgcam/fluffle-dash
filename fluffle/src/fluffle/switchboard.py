@@ -75,19 +75,20 @@ def thread(msgs: list[dict]) -> list[tuple[int, dict]]:
 
 
 class AskText(ModalScreen):
-    """One line of text, optionally pre-filled; Enter accepts, Escape cancels."""
+    """One line of text, optionally pre-filled; Enter accepts, Escape cancels (None). A blank answer is None too,
+    unless `optional`: then it is "", so the caller can tell "none" from "cancel"."""
     BINDINGS = [("escape", "dismiss(None)", "cancel")]
 
-    def __init__(self, label: str, value: str = ""):
+    def __init__(self, label: str, value: str = "", optional: bool = False):
         super().__init__()
-        self._label, self._value = label, value
+        self._label, self._value, self._optional = label, value, optional
 
     def compose(self) -> ComposeResult:
         yield Label(self._label)
         yield Input(value=self._value, id="name")
 
     def on_input_submitted(self, ev: Input.Submitted) -> None:
-        self.dismiss(ev.value.strip() or None)
+        self.dismiss(ev.value.strip() or ("" if self._optional else None))
 
 
 class Picker(ModalScreen):
@@ -566,16 +567,22 @@ class Switchboard(App):
         width = max(len(m.name) for m in modes.modes)
         rows = [(Text(f"{m.name:<{width}} {tilde(str(m.root))}"), m) for m in modes.modes]
 
-        def briefed(mode, cwd, name, choice):
+        def briefed(mode, cwd, name, prompt, choice):
             if choice is None:
                 return
             self.notify(f"spawning {plain(name, 30)}…", markup=False)
-            self.run_worker(self._spawn(fluffle["id"], mode, cwd, name, choice))
+            self.run_worker(self._spawn(fluffle["id"], mode, cwd, name, choice, prompt or None))
+
+        def prompted(mode, cwd, name, prompt):
+            if prompt is None:
+                return
+            rows = [(Text("brief it with the fluffle's history so far"), True), (Text("no briefing"), False)]
+            self.push_screen(Picker("brief the new member?", rows), lambda c: briefed(mode, cwd, name, prompt, c))
 
         def named(mode, cwd, name):
             if name:
-                rows = [(Text("brief it with the fluffle's history so far"), True), (Text("no briefing"), False)]
-                self.push_screen(Picker("brief the new member?", rows), lambda c: briefed(mode, cwd, name, c))
+                self.push_screen(AskText("starter prompt (optional, delivered once it joins):", optional=True),
+                                 lambda p: prompted(mode, cwd, name, p))
 
         def placed(mode, where):
             if not where:
@@ -597,9 +604,11 @@ class Switchboard(App):
                                  lambda w: placed(mode, w))
         self.push_screen(Picker(f"spawn into {plain(fluffle['name'], 40)}: which mode?", rows), picked)
 
-    async def _spawn(self, fluffle_id: int, mode, cwd: str, name: str, brief: bool = True) -> None:
+    async def _spawn(self, fluffle_id: int, mode, cwd: str, name: str, brief: bool = True,
+                     prompt: str | None = None) -> None:
         try:
-            outcome = await asyncio.to_thread(self._spawner(self._call).spawn, fluffle_id, mode, cwd, name, brief)
+            outcome = await asyncio.to_thread(self._spawner(self._call).spawn, fluffle_id, mode, cwd, name, brief,
+                                              prompt)
         except spawn.LaunchError as e:
             self.notify(plain(str(e), 200), severity="error", markup=False)
             return

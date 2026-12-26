@@ -92,6 +92,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--name", help="member name (default: the directory's name)")
     s.add_argument("--no-brief", dest="brief", action="store_false",
                    help="don't send it a briefing of the fluffle's history so far")
+    s.add_argument("-p", "--prompt", help="starter prompt, delivered after the welcome and briefing")
     return p
 
 
@@ -297,7 +298,7 @@ def _spawn(args, st: dict, call, spawner, out, err, modes=None) -> int:
         mode = spawn.find_mode(args.mode, modeset)
         cwd = spawn.resolve_dir(mode, sub=args.sub, directory=args.dir)
         result = spawner(call).spawn(fluffle["id"], mode, cwd, args.name or os.path.basename(cwd),
-                                     brief=args.brief)
+                                     brief=args.brief, prompt=args.prompt)
     except spawn.LaunchError as e:
         err.write(f"fluffle: {plain(str(e), 200)}\n")
         return 1

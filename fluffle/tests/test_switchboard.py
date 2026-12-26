@@ -1103,11 +1103,12 @@ async def test_footer_crops_each_line_on_a_narrow_terminal_instead_of_wrapping()
 
 class FakeSpawner:
     def __init__(self, error=None):
-        self.calls, self.error = [], error
+        self.calls, self.prompts, self.error = [], [], error
 
-    def spawn(self, fluffle_id, mode, cwd, name, brief=True):
+    def spawn(self, fluffle_id, mode, cwd, name, brief=True, prompt=None):
         from fluffle import spawn
         self.calls.append((fluffle_id, mode, cwd, name, brief))
+        self.prompts.append(prompt)
         if self.error:
             raise spawn.LaunchError(self.error)
         return spawn.Outcome("sid-new", name, "%20", 'window 2 "x"', None, True)
@@ -1138,6 +1139,11 @@ async def test_spawn_picks_mode_then_place_then_name(tmp_path, monkeypatch):
         assert app.screen.query_one("Input").value == "toys"
         await pilot.press("enter")
         await pilot.pause()
+        assert "starter prompt" in str(app.screen.query_one("Label").render())
+        assert app.screen.query_one("Input").value == ""
+        app.screen.query_one("Input").value = "  fix the spawn bug "
+        await pilot.press("enter")
+        await pilot.pause()
         opts = app.screen.query_one("OptionList")
         assert "history" in str(opts.get_option_at_index(0).prompt)
         await pilot.press("enter")  # the default: brief it
@@ -1145,6 +1151,7 @@ async def test_spawn_picks_mode_then_place_then_name(tmp_path, monkeypatch):
         await pilot.pause()
     assert [(c[0], c[1].name, *c[2:]) for c in sp.calls] == [
         (1, "play", str((tmp_path / "personal/toys").resolve()), "toys", True)]
+    assert sp.prompts == ["fix the spawn bug"]
 
 
 async def test_spawn_without_modes_offers_the_home_default(tmp_path, monkeypatch):
@@ -1173,11 +1180,32 @@ async def test_spawn_can_skip_the_briefing(tmp_path, monkeypatch):
         await pilot.pause()
         await pilot.press("enter", "enter")  # default dir, default name
         await pilot.pause()
+        await pilot.press("enter")  # no starter prompt
+        await pilot.pause()
         await pilot.press("down", "enter")  # no briefing
         await app.workers.wait_for_complete()
         await pilot.pause()
     assert [(c[0], c[1].name, *c[2:]) for c in sp.calls] == [
         (1, "play", str((tmp_path / "personal").resolve()), "personal", False)]
+    assert sp.prompts == [None]
+
+
+async def test_spawn_escape_at_the_starter_prompt_cancels(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "personal").mkdir()
+    sp = FakeSpawner()
+    app = Switchboard(call=Fake(), branch=branches, spawner=lambda call: sp, modes=spawn_modes(tmp_path))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("S", "down", "enter")
+        await pilot.pause()
+        await pilot.press("enter", "enter")  # default dir, default name
+        await pilot.pause()
+        app.screen.query_one("Input").value = "half-typed"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+    assert sp.calls == []
 
 
 async def test_spawn_cancel_and_bad_dir_spawn_nothing(tmp_path, monkeypatch):

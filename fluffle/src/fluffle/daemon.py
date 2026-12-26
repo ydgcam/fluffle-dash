@@ -866,6 +866,9 @@ class Fluffled:
         wants_brief = req.get("brief", False)
         if not isinstance(wants_brief, bool):
             raise OpError("bad request: brief must be true or false")
+        prompt = req.get("prompt")
+        if prompt is not None and not isinstance(prompt, str):
+            raise OpError("bad request: prompt must be a string")
         if self._is_bigbun(sid):
             raise OpError("that session is the Big Bun")
         name = self._member_name(fluffle.id, str(req["name"]))
@@ -880,6 +883,9 @@ class Fluffled:
         if wants_brief:
             self.store.insert_message(fluffle.id, SYSTEM_SENDER, sid, "system", self._briefing(fluffle, sid),
                                       "pending-delivery")
+        if prompt and prompt.strip():
+            # The operator's starter prompt from spawn: delivered in id order, so after the welcome and briefing.
+            self.store.insert_message(fluffle.id, OPERATOR_SENDER, sid, "status", prompt, "pending-delivery")
         self.changed()
         self._wake(sid)
         return {"name": name}
