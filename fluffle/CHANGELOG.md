@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9 (2026-12-25)
+
+- Spawn takes an optional starter prompt: `fluffle spawn ... -p/--prompt TEXT`, or a new step after the member
+  name in the switchboard's `S`. fluffled holds it and delivers it as an operator message once the session joins,
+  after the welcome and briefing. It is not passed on `claude`'s command line. The spawn notice says when a prompt
+  could not be delivered because the session never joined or the invite was refused.
+- fluffled's `invite` op accepts an optional `prompt` string. Restart fluffled after upgrading.
+
 ## 0.1.8 (2026-12-18)
 
 - nail down ticket reporting issue
