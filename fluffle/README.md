@@ -111,7 +111,7 @@ Running sessions that are in no fluffle (other than the Big Bun) are listed in a
 | `Y` | accept all the rest |
 | `esc` | close |
 
-A key or click acts only on what was on screen when you made it; if a proposal changed since, check it and press again. A session removed from a fluffle is never proposed for that fluffle.
+A key or click acts only on what was on screen when you made it; if a proposal changed since, check it and press again. A session removed from a fluffle is never proposed for that fluffle. A fluffled older than the switchboard can't say who was removed, so `U` and `fluffle orphans` refuse until you restart it.
 
 For the topic call, each unassigned session's and member's name, directory, repo, branch, ticket keys, first prompts and recent tool calls go to Claude. Pasted text and common secret formats are stripped from prompts and tool calls first, which is not a guarantee. The call runs with no tools, MCP servers or settings, and saves no transcript. `FLUFFLE_ORPHANS_MODEL=off` turns it off, leaving the other tags.
 

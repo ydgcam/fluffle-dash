@@ -224,6 +224,8 @@ def _orphan_view() -> orphans.View | str:
     if "sessions" not in resp:  # without them every answer would be "no orphaned sessions"
         return OLDER_DAEMON
     view = orphans.view_from_overview(resp)
+    if not view.complete:  # no "removed": removed members would be proposed back into their fluffles
+        return OLDER_DAEMON
     if not view.sessions_fresh:
         return orphans.SESSIONS_UNAVAILABLE
     return view

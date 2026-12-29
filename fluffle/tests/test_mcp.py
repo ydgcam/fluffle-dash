@@ -512,6 +512,19 @@ async def test_bigbun_orphans_tools_warn_when_the_session_list_is_stale(monkeypa
     assert await mcp_server.bigbun_orphans_score(_scores({})) == warning
 
 
+@pytest.mark.parametrize("key", ["removed", "sessions_age"])
+async def test_bigbun_orphans_tools_report_a_daemon_without_removed_or_age(monkeypatch, tmp_path, key):
+    _enable(monkeypatch, tmp_path)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", BIGBUN)
+    overview = {"ok": True, "fluffles": [], "held": [], "delegate": False, "removed": [], "sessions": [],
+                "sessions_age": 1.0, "bigbun": BIGBUN}
+    del overview[key]
+    monkeypatch.setattr(client, "call", lambda op: overview)
+    older = "fluffled is older than this tool; the operator needs to restart it."
+    assert await mcp_server.bigbun_orphans() == older
+    assert await mcp_server.bigbun_orphans_score(_scores({})) == older
+
+
 async def test_bigbun_orphans_tools_refuse_when_disabled(monkeypatch, tmp_path):
     monkeypatch.setenv("FLUFFLE_ENABLED_FILE", str(tmp_path / "nope"))
     assert await mcp_server.bigbun_orphans() == mcp_server.OFF

@@ -65,6 +65,8 @@ class View:
     removed: frozenset[tuple[int, str]]  # (fluffle_id, session_id) of members removed from a fluffle
     bigbun: str | None
     sessions_age: float | None = 0.0  # seconds since fluffled last listed sessions; None when it can't say
+    # False from a fluffled older than this release: without "removed", removed members would be proposed back.
+    complete: bool = True
 
     @property
     def sessions_fresh(self) -> bool:
@@ -85,6 +87,7 @@ def _view(payload: dict, members: list[tuple[int, dict]]) -> View:
         removed=frozenset((r["fluffle_id"], r["session_id"]) for r in payload.get("removed", [])),
         bigbun=payload.get("bigbun"),
         sessions_age=_age(payload.get("sessions_age")),
+        complete="removed" in payload and "sessions_age" in payload,
     )
 
 

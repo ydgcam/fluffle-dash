@@ -77,10 +77,19 @@ def test_view_from_overview_matches_view_from_state():
     assert view.removed == frozenset({(1, "s9")})
     assert view.bigbun == "b0"
     assert view.sessions_age == 2.5 and view.sessions_fresh
+    assert view.complete
+
+
+@pytest.mark.parametrize("key", ["removed", "sessions_age"])
+def test_view_is_incomplete_without_removed_or_sessions_age(key):
+    state, overview = _payloads()
+    del state[key], overview[key]
+    assert not orphans.view_from_state(state).complete
+    assert not orphans.view_from_overview(overview).complete
 
 
 def test_view_tolerates_a_payload_with_missing_keys():
-    empty = orphans.View([], [], [], frozenset(), None, sessions_age=None)
+    empty = orphans.View([], [], [], frozenset(), None, sessions_age=None, complete=False)
     assert orphans.view_from_state({}) == orphans.view_from_overview({}) == empty
     assert not empty.sessions_fresh  # an older fluffled can't say how old its listing is
 

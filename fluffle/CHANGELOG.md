@@ -21,8 +21,9 @@
   `cwd`.
 - `compat.first_prompts()`, `recent_actions()` and `print_result_text()` (the `claude -p --output-format json`
   envelope). The tagger's CLI flags are listed as a touchpoint.
-- Restart fluffled after upgrading, and restart the Big Bun so it gets the new tools. To restart both, and the
-  switchboard: quit the workspace (`q`), run `fluffle --stop`, then `fluffle`.
+- Restart fluffled after upgrading (until then `U`, `fluffle orphans` and the new Big Bun tools refuse, since an
+  older fluffled can't say who was removed from which fluffle), and restart the Big Bun so it gets the new tools.
+  To restart both, and the switchboard: quit the workspace (`q`), run `fluffle --stop`, then `fluffle`.
 
 ## 0.1.9 (2026-12-25)
 
