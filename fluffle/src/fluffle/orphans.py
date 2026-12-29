@@ -384,8 +384,8 @@ def parse_tags(text: str, known: set[str]) -> dict[str, dict[str, float]]:
 
 def topic_tags(digests: list[Digest], *, run=subprocess.run,
                timeout: float = TAGGER_TIMEOUT) -> dict[str, dict[str, float]] | None:
-    """Topic tags for `digests` from one model call. None when the call failed (it raised, exited nonzero or printed
-    no result); {} when it worked but gave no valid tags. Blocks: call it off the UI loop."""
+    """Topic tags for `digests` from one model call. None when the call failed (it raised, exited nonzero, printed no
+    result or reported an error); {} when it worked but gave no valid tags. Blocks: call it off the UI loop."""
     if not digests:
         return {}
     try:

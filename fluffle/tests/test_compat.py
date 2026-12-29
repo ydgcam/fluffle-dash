@@ -331,6 +331,11 @@ def test_print_result_text_reads_a_real_envelope():
     assert compat.print_result_text(stdout) == '{"s1": {"topic:release": 2}}'
 
 
+def test_print_result_text_of_an_error_envelope_is_none():
+    envelope = json.loads(fixture("claude-print-json.json")) | {"is_error": True}
+    assert compat.print_result_text(json.dumps(envelope)) is None
+
+
 @pytest.mark.parametrize("stdout", ["", "prose", "{truncated", "[1]", '{"type": "result"}', '{"result": null}'])
 def test_print_result_text_without_a_result_is_none(stdout):
     assert compat.print_result_text(stdout) is None

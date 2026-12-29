@@ -459,6 +459,7 @@ def test_topic_tags_without_digests_makes_no_call():
     _Run(_envelope('{"s1": {"topic:auth": 2}}'), returncode=1),
     _Run("garbage"),
     _Run(_envelope(None)),
+    _Run(_envelope('{"s1": {"topic:auth": 2}}', is_error=True)),
 ])
 def test_topic_tags_failure_is_none(run):
     assert orphans.topic_tags([_tagger_digest("s1")], run=run) is None

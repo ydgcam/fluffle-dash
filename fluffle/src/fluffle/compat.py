@@ -402,7 +402,8 @@ def recent_actions(path: Path, n: int = 10, cap: int = TRANSCRIPT_CAP) -> list[s
 
 def print_result_text(stdout: str) -> str | None:
     """The model's text from a `claude -p --output-format json` run: the `result` of the last line that is a JSON
-    object with that key (warnings may surround it). None when there's no such line or `result` isn't text."""
+    object with that key (warnings may surround it). None when there's no such line, `result` isn't text, or
+    `is_error` is set (an expired sign-in or an API error can exit 0 with the message as `result`)."""
     for line in reversed(stdout.splitlines()):
         try:
             envelope = json.loads(line)
@@ -410,7 +411,7 @@ def print_result_text(stdout: str) -> str | None:
             continue
         if isinstance(envelope, dict) and "result" in envelope:
             result = envelope["result"]
-            return result if isinstance(result, str) else None
+            return result if isinstance(result, str) and not envelope.get("is_error") else None
     return None
 
 
