@@ -1,5 +1,7 @@
 """Live sessions in no fluffle: who they are, what each has been working on (its digest) and the tags code alone can
-give it. Read-only: nothing here writes, signals or messages a session. Digest text is untrusted data."""
+give it, and where the weighted session-tag graph says each one belongs. Read-only: nothing here writes, signals or
+messages a session. Digest text is untrusted data."""
+import math
 import os
 import re
 import subprocess
@@ -7,6 +9,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from fluffle import compat, naming
 
@@ -16,6 +19,9 @@ TICKET_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
 NOT_TICKET_PREFIXES = frozenset({"UTF", "ISO", "SHA", "RFC", "PEP", "GPT", "CVE", "TLS", "SSL", "HTTP", "MD", "AES",
                                  "RSA", "IPV", "UTC", "GMT", "ES", "ECMA", "IEEE", "PR"})
 PATH_DIRS_MAX = 8
+MIN_SCORE = 3.0  # the least a shared-tag score must reach to mean anything
+MARGIN = 1.25  # how far the best fluffle must lead the runner-up
+SHARED_MAX = 5
 
 
 @dataclass(frozen=True)
@@ -171,3 +177,112 @@ def structural_tags(d: Digest, home: str | None = None) -> dict[str, float]:
         if value:
             tags[f"{kind}:{value}"] = STRUCTURAL_WEIGHTS[kind]
     return tags
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """Where one orphan should go, and the shared tags that say why."""
+    sid: str
+    kind: Literal["existing", "new", "none"]
+    fluffle_id: int | None
+    new_name: str | None
+    group: tuple[str, ...]  # the orphan sids in a new-fluffle group, this one included
+    shared: tuple[str, ...]  # the strongest shared tags first, at most SHARED_MAX
+    score: float
+
+
+def _pair(a: dict[str, float], b: dict[str, float], idf: dict[str, float]) -> tuple[float, dict[str, float]]:
+    """The score two tag sets share, and what each shared tag adds to it. Rare tags count for more."""
+    parts = {t: min(a[t], b[t]) * idf[t] for t in sorted(a.keys() & b.keys())}
+    return sum(parts.values()), parts
+
+
+def _strongest(parts: dict[str, float]) -> list[str]:
+    return sorted(parts, key=lambda t: (-parts[t], t))
+
+
+def _union(tag_sets: list[dict[str, float]]) -> dict[str, float]:
+    union: dict[str, float] = {}
+    for tags in tag_sets:
+        for tag, weight in tags.items():
+            union[tag] = max(weight, union.get(tag, 0.0))
+    return union
+
+
+def _components(sids: list[str], links: list[tuple[str, str]]) -> list[tuple[str, ...]]:
+    """The connected groups of `sids` under `links`, keeping the order of `sids`."""
+    parent = {s: s for s in sids}
+
+    def find(s: str) -> str:
+        while parent[s] != s:
+            parent[s] = parent[parent[s]]
+            s = parent[s]
+        return s
+
+    for a, b in links:
+        parent[find(a)] = find(b)
+    groups: dict[str, list[str]] = {}
+    for s in sids:
+        groups.setdefault(find(s), []).append(s)
+    return [tuple(g) for g in groups.values()]
+
+
+def _new_name(tag: str, taken: set[str]) -> str:
+    """A fluffle name from `tag`'s value that no name in `taken` (lowercased) matches."""
+    base = naming.normalize_name(tag.partition(":")[2]) or "unassigned"
+    name, n = base, 1
+    while name.lower() in taken:
+        n += 1
+        suffix = f"-{n}"
+        name = base[:naming.NAME_MAX - len(suffix)].rstrip("-") + suffix
+    return name
+
+
+def score(tags: dict[str, dict[str, float]], view: View, orphan_ids: list[str]) -> list[Proposal]:
+    """One Proposal per orphan, in `orphan_ids` order: an existing fluffle that clearly fits, else a new one with the
+    other unplaced orphans it shares enough with, else none. `tags` covers orphans and members, keyed by sid. Pure."""
+    df = Counter(t for own in tags.values() for t in own)
+    idf = {t: math.log(1 + len(tags) / n) for t, n in df.items()}
+    fluffle_tags = {f["id"]: _union([tags[m["session_id"]] for m in view.members
+                                     if m["fluffle_id"] == f["id"] and m["session_id"] in tags])
+                    for f in view.fluffles}
+
+    proposals: dict[str, Proposal] = {}
+    best_scores: dict[str, float] = {}
+    for sid in orphan_ids:
+        ranked = sorted(((*_pair(tags.get(sid, {}), own, idf), fid) for fid, own in fluffle_tags.items()
+                         if (fid, sid) not in view.removed), key=lambda r: (-r[0], r[2]))
+        best, parts, fid = ranked[0] if ranked else (0.0, {}, None)
+        second = ranked[1][0] if len(ranked) > 1 else 0.0
+        best_scores[sid] = best
+        if best >= MIN_SCORE and best >= MARGIN * second:
+            proposals[sid] = Proposal(sid, "existing", fid, None, (sid,), tuple(_strongest(parts)[:SHARED_MAX]), best)
+
+    unplaced = [s for s in orphan_ids if s not in proposals]
+    links = {}
+    for i, a in enumerate(unplaced):
+        for b in unplaced[i + 1:]:
+            total, parts = _pair(tags.get(a, {}), tags.get(b, {}), idf)
+            if total >= MIN_SCORE:
+                links[a, b] = (total, parts)
+
+    taken = {str(f["name"]).lower() for f in view.fluffles}
+    for group in _components(unplaced, list(links)):
+        if len(group) < 2:
+            sid = group[0]
+            proposals[sid] = Proposal(sid, "none", None, None, group, (), best_scores[sid])
+            continue
+        totals: Counter[str] = Counter()
+        for (a, _), (_, parts) in links.items():
+            if a in group:
+                totals.update(parts)
+        name = _new_name(_strongest(totals)[0], taken)
+        taken.add(name.lower())
+        for sid in group:
+            mine = [link for pair, link in links.items() if sid in pair]
+            own: Counter[str] = Counter()
+            for _, parts in mine:
+                own.update(parts)
+            proposals[sid] = Proposal(sid, "new", None, name, group, tuple(_strongest(own)[:SHARED_MAX]),
+                                      max(total for total, _ in mine))
+    return [proposals[s] for s in orphan_ids]

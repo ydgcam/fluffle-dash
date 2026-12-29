@@ -1,10 +1,11 @@
 import json
+import math
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from fluffle import orphans
+from fluffle import naming, orphans
 
 FIX = Path(__file__).parent / "fixtures" / "compat"
 SID = "11111111-1111-4111-8111-111111111111"
@@ -218,3 +219,102 @@ def test_standard_names_are_not_tickets(tmp_path):
         {"type": "user", "message": {"content": "convert to UTF-8 per RFC-2119, fixes ABC-12"}}) + "\n")
     d = orphans.digest(_row(SID), git_root=lambda cwd: None, branch=lambda cwd: None, env=env)
     assert d.tickets == ("ABC-12",)
+
+
+def _view(fluffles=(), members=(), removed=()):
+    """A View from (id, name) fluffles, (fluffle_id, sid) members and (fluffle_id, sid) removals."""
+    return orphans.View(
+        fluffles=[{"id": i, "name": n} for i, n in fluffles],
+        members=[{"fluffle_id": f, "session_id": s, "name": s, "cwd": "/work/app"} for f, s in members],
+        sessions=[], removed=frozenset(removed), bigbun=None,
+    )
+
+
+def test_proposes_fluffle_sharing_repo_and_topic():
+    tags = {"o": {"repo:app": 3.0, "topic:release": 2.0}, "m": {"repo:app": 3.0, "topic:release": 2.0},
+            "x": {"repo:other": 3.0}}
+    [p] = orphans.score(tags, _view([(1, "web"), (2, "ops")], [(1, "m"), (2, "x")]), ["o"])
+    assert (p.sid, p.kind, p.fluffle_id, p.new_name, p.group) == ("o", "existing", 1, None, ("o",))
+    assert p.shared == ("repo:app", "topic:release")
+    assert p.score == pytest.approx(5.0 * math.log(1 + 3 / 2))
+
+
+def test_shared_tags_are_capped_at_five_strongest_first():
+    mine = {f"topic:t{i}": float(i) for i in range(1, 8)}
+    [p] = orphans.score({"o": mine, "m": dict(mine)}, _view([(1, "web")], [(1, "m")]), ["o"])
+    assert p.shared == ("topic:t7", "topic:t6", "topic:t5", "topic:t4", "topic:t3")
+
+
+def test_universal_tag_counts_for_little():
+    tags = {s: {"topic:code": 3.0} for s in ("o", "m", "n")}
+    [p] = orphans.score(tags, _view([(1, "web")], [(1, "m")]), ["o"])
+    assert (p.kind, p.fluffle_id, p.shared) == ("none", None, ())
+    assert p.score == pytest.approx(3.0 * math.log(2))
+
+
+def test_tie_between_fluffles_gives_none():
+    tags = {s: {"repo:app": 3.0} for s in ("o", "m", "n")} | {f"x{i}": {} for i in range(6)}
+    [p] = orphans.score(tags, _view([(1, "web"), (2, "ops")], [(1, "m"), (2, "n")]), ["o"])
+    assert (p.kind, p.fluffle_id, p.shared) == ("none", None, ())
+    assert p.score > orphans.MIN_SCORE
+
+
+@pytest.mark.parametrize("runner_up, kind, fluffle_id", [
+    ({"repo:app": 3.0}, "existing", 2),
+    ({"topic:docs": 1.0}, "none", None),
+])
+def test_removed_member_never_proposed_back(runner_up, kind, fluffle_id):
+    tags = {"o": {"repo:app": 3.0, "topic:docs": 3.0}, "m": {"repo:app": 3.0, "topic:docs": 3.0}, "n": runner_up}
+    tags |= {f"x{i}": {} for i in range(6)}  # filler, so shared tags are rare enough to count
+    view = _view([(1, "web"), (2, "ops")], [(1, "m"), (2, "n")], removed=[(1, "o")])
+    [p] = orphans.score(tags, view, ["o"])
+    assert (p.kind, p.fluffle_id) == (kind, fluffle_id)
+
+
+def _cluster_tags():
+    shared = {"repo:tools": 3.0, "topic:docs": 2.0}
+    return {"o1": dict(shared), "o2": dict(shared), "o3": {}, "m": {"repo:app": 3.0}}
+
+
+def test_unplaced_orphans_cluster_into_new_fluffle():
+    first, loner, second = orphans.score(_cluster_tags(), _view([(1, "web")], [(1, "m")]), ["o2", "o3", "o1"])
+    assert (first.sid, loner.sid, second.sid) == ("o2", "o3", "o1")
+    assert first.kind == second.kind == "new"
+    assert first.group == second.group == ("o2", "o1")
+    assert first.new_name == second.new_name == "tools"
+    assert first.fluffle_id is None
+    assert first.shared == ("repo:tools", "topic:docs")
+    assert first.score == second.score == pytest.approx(5.0 * math.log(1 + 4 / 2))
+    assert (loner.kind, loner.group, loner.new_name) == ("none", ("o3",), None)
+
+
+def test_cluster_links_through_a_shared_neighbour():
+    tags = {"a": {"repo:one": 3.0}, "b": {"repo:one": 3.0, "repo:two": 3.0}, "c": {"repo:two": 3.0}}
+    tags |= {f"x{i}": {} for i in range(3)}
+    proposals = orphans.score(tags, _view(), ["a", "b", "c"])
+    assert [p.group for p in proposals] == [("a", "b", "c")] * 3
+    assert [p.new_name for p in proposals] == ["one"] * 3  # equal totals: alphabetical
+    assert proposals[0].shared == ("repo:one",)
+
+
+def test_new_name_avoids_existing_fluffle_names():
+    view = _view([(1, "Tools")], [(1, "m")])
+    assert [p.new_name for p in orphans.score(_cluster_tags(), view, ["o1", "o2"])] == ["tools-2", "tools-2"]
+
+
+def test_new_names_differ_between_groups_and_fit_the_limit():
+    long = "n" * naming.NAME_MAX
+    tags = {s: {f"repo:{long}": 3.0} for s in ("a", "b")} | {s: {f"branch:{long}": 3.0} for s in ("c", "d")}
+    names = [p.new_name for p in orphans.score(tags, _view(), ["a", "b", "c", "d"])]
+    assert names == [long, long, long[:-2] + "-2", long[:-2] + "-2"]
+
+
+def test_new_name_falls_back_to_unassigned():
+    tags = {s: {"topic:???": 3.0} for s in ("a", "b")} | {f"x{i}": {} for i in range(3)}
+    assert [p.new_name for p in orphans.score(tags, _view(), ["a", "b"])] == ["unassigned", "unassigned"]
+
+
+def test_no_tags_gives_none():
+    view = _view([(1, "web")], [(1, "m")])
+    [p] = orphans.score({"o": {}, "m": {"repo:app": 3.0}}, view, ["o"])
+    assert p == orphans.Proposal("o", "none", None, None, ("o",), (), 0.0)
