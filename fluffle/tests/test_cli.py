@@ -756,6 +756,8 @@ def orphan_state(*loose):
                     for sid, name, cwd, fid, _ in members],
         "sessions": [{"sessionId": sid, "name": name, "cwd": cwd, "pid": i, "startedAt": i}
                      for i, (sid, name, cwd) in enumerate(rows, 1)],
+        "removed": [],
+        "sessions_age": 1.0,
     }
 
 
@@ -770,7 +772,8 @@ class OrphanFake:
         if op["op"] == "bigbun_overview":  # members nested under their fluffle, as the daemon sends them
             nested = [{**f, "members": [m for m in self.st["members"] if m["fluffle_id"] == f["id"]]}
                       for f in self.st["fluffles"]]
-            return {"ok": True, "fluffles": nested, "sessions": self.st["sessions"]}
+            return {"ok": True, "fluffles": nested,
+                    **{k: self.st[k] for k in ("sessions", "removed", "sessions_age") if k in self.st}}
         return {"ok": True, **self.st}
 
 
@@ -829,6 +832,19 @@ def test_orphans_json_shape(orphan_env, monkeypatch, argv, env):
     assert sorted(data["tags"]) == sorted(["m1", "m2", "s9", "s10", "s11", "s12"])
     assert [p["sid"] for p in data["proposals"]] == ["s9", "s10", "s11", "s12"]
     assert data["proposals"][1]["group"] == ["s10", "s11"]
+
+
+@pytest.mark.parametrize("age", [None, 31.0])
+@pytest.mark.parametrize("in_session", [False, True])
+def test_orphans_refuses_a_stale_session_list(orphan_env, monkeypatch, age, in_session):
+    if in_session:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "b0")
+    st = orphan_state(*LOOSE)
+    st["sessions_age"] = age
+    code, out, err, _ = run(["orphans", "--json"], OrphanFake(st))
+    assert (code, out) == (1, "")
+    assert err == "fluffle: session list unavailable (claude agents failing); try again shortly\n"
+    assert orphan_env == []
 
 
 def test_orphans_json_is_cleaned_of_hidden_characters(orphan_env):

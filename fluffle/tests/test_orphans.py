@@ -23,11 +23,11 @@ def _payloads():
     state = {"fluffles": [{"id": 1, "name": "web", "created": 1.0, "ended": None}],
              "members": [{"fluffle_id": 1, "session_id": s, "name": f"m-{s}", "cwd": "/work/app", "left": None,
                           "away": None} for s in ("s1", "s2")],
-             "sessions": rows, "bigbun": "b0", "removed": removed}
+             "sessions": rows, "bigbun": "b0", "removed": removed, "sessions_age": 2.5}
     overview = {"fluffles": [{"id": 1, "name": "web",
                               "members": [{"name": f"m-{s}", "status": "idle", "session_id": s, "cwd": "/work/app"}
                                           for s in ("s1", "s2")]}],
-                "sessions": [r for r in rows if r["pid"]], "bigbun": "b0", "removed": removed}
+                "sessions": [r for r in rows if r["pid"]], "bigbun": "b0", "removed": removed, "sessions_age": 2.5}
     return state, overview
 
 
@@ -76,10 +76,20 @@ def test_view_from_overview_matches_view_from_state():
     assert view.members[0] == {"fluffle_id": 1, "session_id": "s1", "name": "m-s1", "cwd": "/work/app"}
     assert view.removed == frozenset({(1, "s9")})
     assert view.bigbun == "b0"
+    assert view.sessions_age == 2.5 and view.sessions_fresh
 
 
 def test_view_tolerates_a_payload_with_missing_keys():
-    assert orphans.view_from_state({}) == orphans.view_from_overview({}) == orphans.View([], [], [], frozenset(), None)
+    empty = orphans.View([], [], [], frozenset(), None, sessions_age=None)
+    assert orphans.view_from_state({}) == orphans.view_from_overview({}) == empty
+    assert not empty.sessions_fresh  # an older fluffled can't say how old its listing is
+
+
+@pytest.mark.parametrize("age, fresh", [(0, True), (orphans.SESSIONS_STALE_AFTER, True),
+                                        (orphans.SESSIONS_STALE_AFTER + 0.1, False), (None, False),
+                                        ("1", False), (True, False)])
+def test_sessions_fresh_needs_a_recent_listing(age, fresh):
+    assert orphans.view_from_state({"sessions_age": age}).sessions_fresh is fresh
 
 
 def test_digest_reads_transcript_and_git(tmp_path):

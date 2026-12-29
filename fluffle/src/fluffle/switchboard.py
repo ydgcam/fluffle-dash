@@ -383,9 +383,17 @@ class Switchboard(App):
     def _refresh_unassigned(self) -> None:
         """The sessions in no fluffle; the pane is hidden while there are none. Rows show the cached branch; missing
         or old ones are looked up in the background, which redraws the pane."""
-        loose = self._orphans()
+        view = orphans.view_from_state(self.state)
         label = self.query_one("#unassigned-label", Label)
         opts = self.query_one("#unassigned", OptionList)
+        if not view.sessions_fresh:  # fluffled's rows may name exited sessions: show none of them
+            self._rebuild(opts, [])
+            if opts.screen.focused is opts:
+                opts.screen.set_focus(opts.screen.query_one("#held"))
+            label.update("unassigned: session list unavailable")
+            label.display, opts.display = True, False
+            return
+        loose = orphans.orphan_sessions(view)
         label.update(f"unassigned ({len(loose)})")
         now = time.time()
         self._rebuild(opts, [Option(Text(pane_label(s, self._branches.get(str(s.get("cwd") or ""), (None,))[0], now)),
@@ -578,6 +586,9 @@ class Switchboard(App):
         if not self._main():
             return
         view = orphans.view_from_state(self.state)
+        if not view.sessions_fresh:
+            self.notify(orphans.SESSIONS_UNAVAILABLE, markup=False)
+            return
         if not orphans.orphan_sessions(view):
             self.notify("no unassigned sessions", markup=False)
             return

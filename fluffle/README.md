@@ -99,7 +99,7 @@ From the shell, `fluffle status`, `held`, `approve`, `drop`, `send`, `log`, `spa
 
 ## Unassigned sessions
 
-Running sessions that are in no fluffle (other than the Big Bun) are listed in an **unassigned** pane under the members, which is hidden while there are none. `enter` on one adds it to a fluffle you pick, under a name you confirm, with a briefing.
+Running sessions that are in no fluffle (other than the Big Bun) are listed in an **unassigned** pane under the members, which is hidden while there are none. `enter` on one adds it to a fluffle you pick, under a name you confirm, with a briefing. If fluffled hasn't listed sessions for 30 seconds (`claude agents` is failing), the pane shows `unassigned: session list unavailable` instead of rows that may have exited, and `U`, `fluffle orphans` and the Big Bun's tools refuse until it lists again.
 
 `U` proposes a fluffle for all of them at once: an existing one, a new one shared with other unassigned sessions, or no match. Proposals come from weighted tags that sessions have in common with each other and with fluffle members. They show at once from repo, ticket keys, branch and directories, then are refined with topic tags from one `claude -p` call. Nothing changes until you accept.
 

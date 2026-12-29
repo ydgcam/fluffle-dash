@@ -14,8 +14,11 @@
   `FLUFFLE_ORPHANS_MODEL=off` turns it off.
 - The Big Bun has two new tools, `bigbun_orphans` and `bigbun_orphans_score`, and an "Unassigned sessions" section
   in its role.
-- fluffled's `state` reply carries `removed`. `bigbun_overview` carries `removed`, `sessions`, `bigbun` and each
-  member's `session_id` and `cwd`.
+- While `claude agents` has been failing for 30 seconds, the unassigned pane says `session list unavailable`, and
+  `U`, `fluffle orphans` and the Big Bun's tools refuse rather than act on sessions that may have exited.
+- fluffled's `state` reply carries `removed` and `sessions_age` (seconds since the last good session listing, or
+  null). `bigbun_overview` carries `removed`, `sessions`, `sessions_age`, `bigbun` and each member's `session_id` and
+  `cwd`.
 - `compat.first_prompts()`, `recent_actions()` and `print_result_text()` (the `claude -p --output-format json`
   envelope). The tagger's CLI flags are listed as a touchpoint.
 - Restart fluffled after upgrading, and restart the Big Bun so it gets the new tools. To restart both, and the

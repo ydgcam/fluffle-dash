@@ -498,6 +498,20 @@ async def test_bigbun_orphans_tools_report_an_older_daemon(monkeypatch, tmp_path
     assert await mcp_server.bigbun_orphans_score(_scores({})) == older
 
 
+@pytest.mark.parametrize("age", [None, 31.0])
+async def test_bigbun_orphans_tools_warn_when_the_session_list_is_stale(monkeypatch, tmp_path, age):
+    _enable(monkeypatch, tmp_path)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", BIGBUN)
+    loose = {"pid": 3, "cwd": "/work/app", "kind": "interactive", "startedAt": 0, "sessionId": "s3",
+             "name": "loose", "status": "idle"}
+    overview = {"ok": True, "fluffles": [], "held": [], "delegate": False, "removed": [], "sessions": [loose],
+                "sessions_age": age, "bigbun": BIGBUN}
+    monkeypatch.setattr(client, "call", lambda op: overview)
+    warning = "session list unavailable (claude agents failing); try again shortly"
+    assert await mcp_server.bigbun_orphans() == warning
+    assert await mcp_server.bigbun_orphans_score(_scores({})) == warning
+
+
 async def test_bigbun_orphans_tools_refuse_when_disabled(monkeypatch, tmp_path):
     monkeypatch.setenv("FLUFFLE_ENABLED_FILE", str(tmp_path / "nope"))
     assert await mcp_server.bigbun_orphans() == mcp_server.OFF

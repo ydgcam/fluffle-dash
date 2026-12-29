@@ -26,6 +26,11 @@ MIN_SCORE = 3.0  # the least a shared-tag score must reach to mean anything
 MARGIN = 1.25  # how far the best fluffle must lead the runner-up
 SHARED_MAX = 5
 NO_ORPHANS = "no orphaned sessions"
+# fluffled lists sessions every tick (5 s, daemon.serve), and a session op may list sooner. A listing can take a few
+# seconds on a busy machine, so one or two late ones mean nothing; six ticks without a good one (30 s) means
+# `claude agents` is failing, and the rows fluffled still holds may name sessions that have exited.
+SESSIONS_STALE_AFTER = 30.0
+SESSIONS_UNAVAILABLE = "session list unavailable (claude agents failing); try again shortly"
 TAGGER_MODEL = "sonnet"
 TAGGER_TIMEOUT = 90.0
 TOPIC_RE = re.compile(r"^topic:[a-z0-9][a-z0-9-]{0,39}$")
@@ -59,6 +64,16 @@ class View:
     sessions: list[dict]  # compat-normalized rows with a pid
     removed: frozenset[tuple[int, str]]  # (fluffle_id, session_id) of members removed from a fluffle
     bigbun: str | None
+    sessions_age: float | None = 0.0  # seconds since fluffled last listed sessions; None when it can't say
+
+    @property
+    def sessions_fresh(self) -> bool:
+        """Whether `sessions` is recent enough to act on: a failing listing leaves exited sessions in it."""
+        return self.sessions_age is not None and self.sessions_age <= SESSIONS_STALE_AFTER
+
+
+def _age(value) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
 def _view(payload: dict, members: list[tuple[int, dict]]) -> View:
@@ -69,6 +84,7 @@ def _view(payload: dict, members: list[tuple[int, dict]]) -> View:
         sessions=[r for r in payload.get("sessions", []) if r.get("pid")],
         removed=frozenset((r["fluffle_id"], r["session_id"]) for r in payload.get("removed", [])),
         bigbun=payload.get("bigbun"),
+        sessions_age=_age(payload.get("sessions_age")),
     )
 
 
