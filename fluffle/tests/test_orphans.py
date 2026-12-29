@@ -193,9 +193,10 @@ def test_repo_root_is_none_for_a_nul_cwd():
 
 def test_tickets_come_from_paths_too_in_first_seen_order(tmp_path):
     prompt = json.dumps({"type": "user", "message": {"content": "Carry ABC-2 over from ABC-1"}}) + "\n"
-    env = _transcript(tmp_path, prompt + _reads("/work/app/ABC-3-notes/a.md", "/work/app/ABC-1/b.md"))
+    env = _transcript(tmp_path, prompt + _reads("/work/app/.claude/worktrees/ABC-3-fix/a.py", "/work/app/src/ABC-1/b.md"))
     d = orphans.digest(_row(SID, name="ABC-1"), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
     assert d.tickets == ("ABC-1", "ABC-2", "ABC-3")
+    assert d.paths == ("src",)
 
 
 def test_digest_survives_a_garbled_transcript(tmp_path):
