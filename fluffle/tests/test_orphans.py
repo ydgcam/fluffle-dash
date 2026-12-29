@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from fluffle import naming, orphans
+from fluffle import framing, naming, orphans
 
 FIX = Path(__file__).parent / "fixtures" / "compat"
 SID = "11111111-1111-4111-8111-111111111111"
@@ -525,6 +525,7 @@ def test_collect_digests_away_members_and_merges_by_max_weight():
     run = _tagger_run('{"m1": {"topic:release": 3}, "s9": {"topic:release": 2}}')
     result = orphans.run_orphans(_pipeline_view(), model=True, run=run)
     assert [d["sid"] for d in result["orphans"]] == ["s9"]
+    assert [(d["sid"], d["name"]) for d in result["members"]] == [("m1", "away-one")]
     assert result["tags"]["m1"] == {"topic:release": 3.0}
     assert result["tags"]["s9"]["topic:release"] == 2.0
     assert result["model"] == "done"
@@ -547,3 +548,42 @@ def test_rescore_folds_topics_in_by_max_weight_and_scores_the_orphans_again():
     assert tags["o2"] == {"dir:b": 1.0, "topic:docs": 1.0}  # the caller's tags are left alone
     assert [(p.sid, p.kind, p.fluffle_id) for p in proposals] == [("o1", "existing", 1), ("o2", "none", None)]
     assert proposals == orphans.score(merged, view, ["o1", "o2"])
+
+
+def test_run_orphans_lists_each_member_once_in_view_order():
+    view = orphans.View(
+        fluffles=[{"id": 1, "name": "a"}, {"id": 2, "name": "b"}],
+        members=[{"fluffle_id": fid, "session_id": sid, "name": sid or "gone", "cwd": None}
+                 for fid, sid in ((1, "m2"), (1, None), (2, "m1"), (2, "m2"))],
+        sessions=[], removed=frozenset(), bigbun=None,
+    )
+    result = orphans.run_orphans(view, model=False)
+    assert [d["sid"] for d in result["members"]] == ["m2", "m1"]
+
+
+def test_proposal_lines_show_a_new_groups_top_shared_tags_and_clean_session_text():
+    def proposal(sid, kind, fid=None, name=None, group=(), shared=()):
+        return {"sid": sid, "kind": kind, "fluffle_id": fid, "new_name": name, "group": group, "shared": shared}
+
+    view = orphans.View(fluffles=[{"id": 1, "name": "[web]"}], members=[], sessions=[], removed=frozenset(),
+                        bigbun=None)
+    group = ("a", "b", "c")
+    result = {
+        "orphans": [{"sid": s, "name": f"[{s}] \u00b7"} for s in ("a", "b", "c", "d")],
+        "proposals": [proposal("a", "new", name="[x]", group=group, shared=("t:1", "t:2")),
+                      proposal("b", "new", name="[x]", group=group, shared=("t:2", "t:3")),
+                      proposal("c", "new", name="[x]", group=group, shared=("t:2",)),
+                      proposal("d", "existing", fid=1, shared=("t:1",))],
+    }
+    assert orphans.proposal_lines(result, view) == [
+        '[a] \u00b7  → new fluffle "[x]" with [b] \u00b7, [c] \u00b7 (t:2, t:1, t:3)',
+        '[b] \u00b7  → new fluffle "[x]" with [a] \u00b7, [c] \u00b7 (t:2, t:1, t:3)',
+        '[c] \u00b7  → new fluffle "[x]" with [a] \u00b7, [b] \u00b7 (t:2, t:1, t:3)',
+        "[d] \u00b7  → [web] (t:1)",
+    ]
+    assert orphans.proposal_lines(result, view, clean=framing.inline) == [
+        'a  → new fluffle "x" with b, c (t:2, t:1, t:3)',
+        'b  → new fluffle "x" with a, c (t:2, t:1, t:3)',
+        'c  → new fluffle "x" with a, b (t:2, t:1, t:3)',
+        "d  → web (t:1)",
+    ]

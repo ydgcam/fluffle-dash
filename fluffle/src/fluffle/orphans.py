@@ -398,6 +398,11 @@ def parse_scores(text: str) -> dict[str, dict[str, float]]:
         found = json.loads(text)
     except (ValueError, RecursionError):
         raise ValueError("not valid JSON") from None
+    return supplied_scores(found)
+
+
+def supplied_scores(found: object) -> dict[str, dict[str, float]]:
+    """`parse_scores` for input that is already decoded."""
     tags = found.get("tags") if isinstance(found, dict) else None
     if not isinstance(tags, dict) or not all(isinstance(own, dict) for own in tags.values()):
         raise ValueError('expected {"tags": {sid: {tag: weight}}}')
@@ -478,9 +483,12 @@ def rescore(view: View, digests: dict[str, Digest], tags: dict[str, dict[str, fl
 
 def run_orphans(view: View, *, model: bool, extra: dict[str, dict[str, float]] | None = None,
                 run=subprocess.run) -> dict:
-    """`collect`, as the plain data `fluffle orphans --json` prints."""
+    """`collect`, as the plain data `fluffle orphans --json` prints. "orphans" and "members" are digests: one per
+    proposal, and one per member session in View member order."""
     digests, tags, proposals, state = collect(view, model=model, extra=extra, run=run)
-    return {"orphans": [asdict(digests[p.sid]) for p in proposals], "tags": tags,
+    members = dict.fromkeys(m["session_id"] for m in view.members if m["session_id"])
+    return {"orphans": [asdict(digests[p.sid]) for p in proposals],
+            "members": [asdict(digests[sid]) for sid in members], "tags": tags,
             "proposals": [asdict(p) for p in proposals], "model": state}
 
 
@@ -495,17 +503,26 @@ def cleaned(value):
     return value
 
 
-def proposal_lines(result: dict, view: View) -> list[str]:
-    """`run_orphans`' proposals for a reader, one line per orphan; a single line saying so when there are none."""
+def proposal_lines(result: dict, view: View, clean: Callable[[str], str] = str) -> list[str]:
+    """`run_orphans`' proposals for a reader, one line per orphan; a single line saying so when there are none.
+    Every name and tag goes through `clean` before it is flattened to one line and clipped."""
+    def text(value: str, limit: int) -> str:
+        return plain(clean(value), limit)
+
     fluffle_name = {f["id"]: f["name"] for f in view.fluffles}
-    names = {d["sid"]: plain(d["name"] or d["sid"][:8], 40) for d in result["orphans"]}
+    names = {d["sid"]: text(d["name"] or d["sid"][:8], 40) for d in result["orphans"]}
+    group_tags: dict[str, Counter[str]] = {}  # new fluffle name -> how many of its sessions share each tag
+    for p in result["proposals"]:
+        if p["kind"] == "new":
+            group_tags.setdefault(p["new_name"], Counter()).update(p["shared"])
     lines = []
     for p in result["proposals"]:
         if p["kind"] == "existing":
-            where = f"{plain(fluffle_name[p['fluffle_id']], 40)} ({plain(', '.join(p['shared']), 200)})"
+            where = f"{text(fluffle_name[p['fluffle_id']], 40)} ({text(', '.join(p['shared']), 200)})"
         elif p["kind"] == "new":
             others = ", ".join(names[s] for s in p["group"] if s != p["sid"])
-            where = f'new fluffle "{plain(p["new_name"], 40)}" with {others}'
+            top = ", ".join(tag for tag, _ in group_tags[p["new_name"]].most_common(SHARED_MAX))
+            where = f'new fluffle "{text(p["new_name"], 40)}" with {others} ({text(top, 200)})'
         else:
             where = "no match"
         lines.append(f"{names[p['sid']]}  → {where}")
