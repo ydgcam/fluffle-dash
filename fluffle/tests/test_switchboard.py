@@ -1220,19 +1220,21 @@ async def test_bigbun_line_refreshes_when_fluffled_is_down(tmp_path):
         assert app.query_one("#banner").display
 
 
-async def test_footer_is_two_lines_within_100_columns_and_keeps_keys():
+async def test_footer_is_three_lines_within_100_columns_and_keeps_keys():
     app = Switchboard(call=Fake())
     async with app.run_test() as pilot:
         await pilot.pause()
         footer = text_of(app, "#footer")
         lines = footer.splitlines()
-        assert len(lines) == 2
+        assert len(lines) == 3
         assert all(len(line) <= 100 for line in lines), lines
         for key in ("[i]", "[S]pawn", "[r]", "[N]", "[n]", "[C]", "[D]", "[s]", "tab", "[a]", "[A]", "[e]", "[d]",
                     "[R]", "[j]oin", "[B] delegate"):
             assert key in footer, key
         assert "[C]rew" not in footer
-        assert app.query_one("#footer").size.height == 2
+        assert "member: " in lines[1] and "re[N]ame" in lines[1] and "[C] rename" in lines[2]
+        assert "[tab] next" in lines[2]
+        assert app.query_one("#footer").size.height == 3
         assert app.query_one("#held").border_title == "needs you: 1"
 
 
@@ -1249,16 +1251,17 @@ async def test_footer_with_restart_hint_still_fits_100_columns():
 
 
 async def test_footer_crops_each_line_on_a_narrow_terminal_instead_of_wrapping():
-    """Wrapping would push the second line out of the 2-row footer; each line is cut with an ellipsis instead."""
+    """Wrapping would push lines out of the 3-row footer; each line is cut with an ellipsis instead."""
     app = Switchboard(call=Fake())
     async with app.run_test(size=(60, 30)) as pilot:
         await pilot.pause()
         footer = app.query_one("#footer")
         assert footer.styles.text_wrap == "nowrap" and footer.styles.text_overflow == "ellipsis"
-        assert footer.size.height == 2
-        rows = [footer.render_line(y).text for y in range(2)]
+        assert footer.size.height == 3
+        rows = [footer.render_line(y).text for y in range(3)]
         assert rows[0].startswith("[a]pprove") and rows[0].rstrip().endswith("…"), rows
-        assert rows[1].startswith("[i]nvite [S]pawn") and rows[1].rstrip().endswith("…"), rows
+        assert rows[1].startswith("member: [i]nvite [S]pawn") and rows[1].rstrip().endswith("…"), rows
+        assert rows[2].startswith("fluffle: [tab] next"), rows
 
 
 class FakeSpawner:
@@ -1536,10 +1539,10 @@ async def test_footer_with_big_bun_down_keeps_every_key_within_100_columns():
         await pilot.pause()
         footer = app.query_one("#footer")
         lines = text_of(app, "#footer").splitlines()
-        assert len(lines) == 2 and all(len(line) <= 100 for line in lines), lines
+        assert len(lines) == 3 and all(len(line) <= 100 for line in lines), lines
         assert "[w] restart Big Bun" in lines[0]
         for key in ("[u] unassigned", "[U] auto-assign", "[B] delegate", "[i]", "[S]pawn", "[j]oin", "[n]", "[C]",
                     "[D]", "tab", "[R]", "[s]"):
             assert key in "\n".join(lines), key
-        rows = [footer.render_line(y).text.rstrip() for y in range(2)]
+        rows = [footer.render_line(y).text.rstrip() for y in range(3)]
         assert rows == lines  # nothing cropped at 100 columns

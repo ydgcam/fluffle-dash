@@ -3,9 +3,11 @@
 Nothing is changed until the operator accepts a row."""
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from rich.text import Text
+from textual import events
+from textual._time import get_time  # the clock Textual stamps events with: shown_at is compared with a key's time
 from textual.app import ComposeResult
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
@@ -29,6 +31,10 @@ class Row:
     proposal: Proposal
     state: str = OPEN
     changed: bool = False  # the operator picked this row's target: the tagging call leaves it alone
+    shown_at: float = field(default_factory=get_time)  # when the current proposal went on screen
+
+    def show(self, proposal: Proposal) -> None:
+        self.proposal, self.shown_at = proposal, get_time()
 
 
 class AutoAssign(ModalScreen):
@@ -40,8 +46,8 @@ class AutoAssign(ModalScreen):
     AutoAssign > Label, AutoAssign > Static, AutoAssign > OptionList { width: 90%; }
     AutoAssign > OptionList { height: auto; max-height: 70%; }
     """
-    BINDINGS = [("escape", "dismiss(None)", "close"), ("c", "change", "change"), ("x", "skip", "skip"),
-                ("Y", "accept_all", "accept all")]
+    BINDINGS = [("escape", "dismiss(None)", "close"), ("c", "change", "change"), ("x", "skip", "skip")]
+    # enter and Y are handled in on_key, which has the key's press time.
 
     def __init__(self, proposals: list[Proposal], view: View, digests: dict[str, Digest],
                  mutate: Callable[[dict], Awaitable[dict | None]],
@@ -140,7 +146,8 @@ class AutoAssign(ModalScreen):
             async with self._lock:  # never while an accept is acting on what a row showed
                 for row in self._rows:
                     if row.state == OPEN and not row.changed and row.proposal.sid in by_sid:
-                        row.proposal = by_sid[row.proposal.sid]
+                        if by_sid[row.proposal.sid] != row.proposal:
+                            row.show(by_sid[row.proposal.sid])
                 self._redraw()
             self._status("topics tagged")
         except NoMatches:
@@ -178,8 +185,8 @@ class AutoAssign(ModalScreen):
         return fluffle_id
 
     async def _accept(self, i: int, p: Proposal, failed: set[str] | None = None) -> bool:
-        """Act on `p`, what open row `i` showed when the operator pressed the key: invite it, making its new fluffle
-        first if need be. False leaves the row open. A name in `failed` is a new fluffle that couldn't be made in this
+        """Act on `p`, what open row `i` showed when the operator pressed the key (the caller checks): invite it,
+        making its new fluffle first if need be. False leaves the row open. A name in `failed` is a new fluffle that couldn't be made in this
         pass: its rows are left alone. Call it holding the lock."""
         row = self._rows[i]
         if row.state != OPEN or p.kind == "none":
@@ -194,31 +201,50 @@ class AutoAssign(ModalScreen):
         op = {"op": "invite", "fluffle_id": fluffle_id, "sid": p.sid, "name": self._member_name(p.sid), "brief": True}
         if await self._send(op) is None:
             return False
-        row.proposal, row.state = p, ACCEPTED  # what was done, even if the row changed while the key waited
+        row.state = ACCEPTED
         return True
 
-    async def on_option_list_option_selected(self, ev: OptionList.OptionSelected) -> None:
-        ev.stop()
-        i = int(ev.option_id)
-        if i >= len(self._rows):
-            return
-        await self._accept_row(i)
+    # A key waits in the queue while an accept runs, and the tagger's answer may land meanwhile. So an accept acts only
+    # on proposals already on screen when its key was pressed: the key event's own time, not when it is handled.
 
-    async def _accept_row(self, i: int) -> None:
-        shown = self._rows[i].proposal  # what the operator saw when they pressed enter
-        if shown.kind == "none" and self._rows[i].state == OPEN:
-            self.notify("no match: c to choose a fluffle", markup=False)
+    async def on_key(self, ev: events.Key) -> None:
+        if ev.key not in ("enter", "Y"):
             return
+        ev.stop()
+        ev.prevent_default()
+        if ev.key == "Y":
+            await self._accept_all(ev.time)
+        elif (i := self._current()) is not None:
+            await self._accept_row(i, ev.time)
+
+    async def on_option_list_option_selected(self, ev: OptionList.OptionSelected) -> None:
+        ev.stop()  # a click; enter is handled in on_key
+        i = int(ev.option_id)
+        if i < len(self._rows):
+            await self._accept_row(i, ev.time)
+
+    async def _accept_row(self, i: int, pressed: float) -> None:
         async with self._lock:
-            done = await self._accept(i, shown)
+            row = self._rows[i]
+            if row.state != OPEN:
+                return
+            if row.shown_at > pressed:
+                self.notify("proposal updated: check it and press again", markup=False)
+                return
+            if row.proposal.kind == "none":
+                self.notify("no match: c to choose a fluffle", markup=False)
+                return
+            done = await self._accept(i, row.proposal)
             self._safe_redraw()
         if done:
             self._advance(i)
 
-    async def action_accept_all(self) -> None:
-        # Exactly what the rows showed when Y was pressed: a proposal that arrives meanwhile is never accepted.
-        shown = [(i, r.proposal) for i, r in enumerate(self._rows) if r.state == OPEN and r.proposal.kind != "none"]
+    async def _accept_all(self, pressed: float) -> None:
         async with self._lock:
+            open_rows = [(i, r) for i, r in enumerate(self._rows) if r.state == OPEN]
+            shown = [(i, r.proposal) for i, r in open_rows if r.shown_at <= pressed and r.proposal.kind != "none"]
+            if any(r.shown_at > pressed for _, r in open_rows):
+                self.notify("some proposals updated: check them and press Y again", markup=False)
             failed: set[str] = set()
             for i, p in shown:
                 await self._accept(i, p, failed)
@@ -276,5 +302,6 @@ class AutoAssign(ModalScreen):
     def _set(self, row: Row, proposal: Proposal) -> None:
         if row.state != OPEN:
             return  # accepted or skipped while the picker was up
-        row.proposal, row.changed = proposal, True
+        row.show(proposal)
+        row.changed = True
         self._safe_redraw()
