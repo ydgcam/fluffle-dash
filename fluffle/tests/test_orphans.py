@@ -472,3 +472,47 @@ def test_model_disabled_env(monkeypatch):
     assert orphans.model_disabled() is True
     monkeypatch.delenv("FLUFFLE_ORPHANS_MODEL")
     assert orphans.model_disabled() is False
+
+
+def _pipeline_view():
+    """One fluffle with an away member (no session row), and one orphan listed twice."""
+    return orphans.View(
+        fluffles=[{"id": 1, "name": "tooling"}],
+        members=[{"fluffle_id": 1, "session_id": "m1", "name": "away-one", "cwd": None}],
+        sessions=[_row("s9", pid=1), _row("s9", pid=2)],
+        removed=frozenset(), bigbun=None,
+    )
+
+
+def _tagger_run(text=None, returncode=0):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, returncode, stdout=json.dumps(
+            {"type": "result", "is_error": False, "result": text or "{}"}), stderr="")
+    run.calls = calls
+    return run
+
+
+@pytest.mark.parametrize("model, extra, returncode, state, ran", [
+    (False, None, 0, "off", 0),
+    (True, None, 0, "done", 1),
+    (True, None, 1, "failed", 1),
+    (True, {}, 0, "supplied", 0),
+])
+def test_collect_model_states(model, extra, returncode, state, ran):
+    run = _tagger_run(returncode=returncode)
+    digests, tags, proposals, got = orphans.collect(_pipeline_view(), model=model, extra=extra, run=run)
+    assert (got, len(run.calls)) == (state, ran)
+    assert sorted(digests) == sorted(tags) == ["m1", "s9"]
+    assert [p.sid for p in proposals] == ["s9"]
+
+
+def test_collect_digests_away_members_and_merges_by_max_weight():
+    run = _tagger_run('{"m1": {"topic:release": 3}, "s9": {"topic:release": 2}}')
+    result = orphans.run_orphans(_pipeline_view(), model=True, run=run)
+    assert [d["sid"] for d in result["orphans"]] == ["s9"]
+    assert result["tags"]["m1"] == {"topic:release": 3.0}
+    assert result["tags"]["s9"]["topic:release"] == 2.0
+    assert result["model"] == "done"

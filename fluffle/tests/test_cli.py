@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from fluffle import cli
+from fluffle import cli, orphans
 from fluffle.client import DaemonError, NotRunning
 
 
@@ -715,3 +715,166 @@ def test_spawn_without_a_prompt_passes_none(tmp_path):
     sp = FakeSpawner()
     run_spawn(["spawn", "tooling", "play", "-d", str(tmp_path)], sp)
     assert sp.prompts == [None]
+
+
+ORPHAN_REFUSAL = "fluffle: orphans runs in a terminal or in the Big Bun session\n"
+
+
+@pytest.fixture
+def orphan_env(monkeypatch):
+    """A terminal with no real git, transcripts or claude behind the orphan pipeline. Returns the tagger's calls;
+    set `orphan_env.reply` to what it should answer."""
+    class Tagger(list):
+        reply: dict | None = {}
+
+        def __call__(self, digests, **kwargs):
+            self.append([d.sid for d in digests])
+            return self.reply
+
+    def digest(session, **kwargs):
+        cwd = session.get("cwd") or ""
+        return orphans.Digest(sid=session["sessionId"], name=session.get("name") or "", cwd=cwd, status="idle",
+                              repo=Path(cwd).name or None, branch=None, prompts=("do the thing",), actions=(),
+                              paths=(), tickets=())
+
+    tagger = Tagger()
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("FLUFFLE_ORPHANS_MODEL", raising=False)
+    monkeypatch.setattr(orphans, "digest", digest)
+    monkeypatch.setattr(orphans, "structural_tags", lambda d, home=None: {f"repo:{d.repo}": 3.0} if d.repo else {})
+    monkeypatch.setattr(orphans, "topic_tags", tagger)
+    return tagger
+
+
+def orphan_state(*loose):
+    """Two one-member fluffles, plus `loose` (sid, name, cwd) sessions in neither."""
+    members = [("m1", "releaser", "/work/app", 1, "release"), ("m2", "mailer", "/work/mail", 2, "mail")]
+    rows = [(sid, name, cwd) for sid, name, cwd, _, _ in members] + list(loose)
+    return {
+        "fluffles": [{"id": fid, "name": fluffle} for *_, fid, fluffle in members],
+        "members": [{"session_id": sid, "name": name, "cwd": cwd, "fluffle_id": fid}
+                    for sid, name, cwd, fid, _ in members],
+        "sessions": [{"sessionId": sid, "name": name, "cwd": cwd, "pid": i, "startedAt": i}
+                     for i, (sid, name, cwd) in enumerate(rows, 1)],
+    }
+
+
+class OrphanFake:
+    def __init__(self, st, error=None):
+        self.st, self.error, self.ops = st, error, []
+
+    def __call__(self, op, *, timeout=5.0):
+        self.ops.append(op)
+        if self.error:
+            raise DaemonError(self.error)
+        if op["op"] == "bigbun_overview":  # members nested under their fluffle, as the daemon sends them
+            nested = [{**f, "members": [m for m in self.st["members"] if m["fluffle_id"] == f["id"]]}
+                      for f in self.st["fluffles"]]
+            return {"ok": True, "fluffles": nested, "sessions": self.st["sessions"]}
+        return {"ok": True, **self.st}
+
+
+LOOSE = (("s9", "fixer", "/work/app"), ("s10", "alpha", "/work/other"), ("s11", "beta", "/work/other"),
+         ("s12", "lonely", "/work/lone"))
+
+
+def test_orphans_terminal_uses_state(orphan_env):
+    orphan_env.reply = {"m1": {"topic:release": 3.0}, "s9": {"topic:release": 3.0}}
+    code, out, err, f = run(["orphans"], OrphanFake(orphan_state(*LOOSE)))
+    assert (code, err) == (0, "")
+    assert f.ops == [{"op": "state"}]
+    assert out.splitlines() == [
+        "fixer  → release (repo:app, topic:release)",
+        'alpha  → new fluffle "other" with beta',
+        'beta  → new fluffle "other" with alpha',
+        "lonely  → no match",
+    ]
+    assert [sorted(sids) for sids in orphan_env] == [sorted(["m1", "m2", "s9", "s10", "s11", "s12"])]
+
+
+def test_orphans_in_session_uses_bigbun_overview(orphan_env, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "b0")
+    code, out, _, f = run(["orphans"], OrphanFake(orphan_state(*LOOSE)))
+    assert code == 0
+    assert f.ops == [{"op": "bigbun_overview", "sid": "b0"}]
+    assert "fixer  → release (repo:app)" in out
+
+
+@pytest.mark.parametrize("error", ["only the Big Bun can use this", "operator only: run from a Claude session"])
+def test_orphans_non_bigbun_session_refused_cleanly(orphan_env, monkeypatch, error):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s9")
+    code, out, err, _ = run(["orphans"], OrphanFake(orphan_state(), error))
+    assert (code, out, err) == (1, "", ORPHAN_REFUSAL)
+
+
+def test_orphans_other_daemon_errors_keep_their_text(orphan_env, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s9")
+    code, _, err, _ = run(["orphans"], OrphanFake(orphan_state(), "not your session: session not found"))
+    assert (code, err) == (1, "fluffle: not your session: session not found\n")
+
+
+@pytest.mark.parametrize("argv, env", [(["--no-model"], None), ([], "off")])
+def test_orphans_json_shape(orphan_env, monkeypatch, argv, env):
+    if env:
+        monkeypatch.setenv("FLUFFLE_ORPHANS_MODEL", env)
+    code, out, _, _ = run(["orphans", "--json", *argv], OrphanFake(orphan_state(*LOOSE)))
+    data = json.loads(out)
+    assert code == 0 and orphan_env == []
+    assert list(data) == ["orphans", "tags", "proposals", "model"]
+    assert data["model"] == "off"
+    assert [d["sid"] for d in data["orphans"]] == ["s9", "s10", "s11", "s12"]
+    assert data["orphans"][0]["prompts"] == ["do the thing"]
+    assert sorted(data["tags"]) == sorted(["m1", "m2", "s9", "s10", "s11", "s12"])
+    assert [p["sid"] for p in data["proposals"]] == ["s9", "s10", "s11", "s12"]
+    assert data["proposals"][1]["group"] == ["s10", "s11"]
+
+
+def test_orphans_json_is_cleaned_of_hidden_characters(orphan_env):
+    st = orphan_state(("s9", "fix\u200ber\x1b", "/work/app"))
+    _, out, _, _ = run(["orphans", "--json", "--no-model"], OrphanFake(st))
+    assert json.loads(out)["orphans"][0]["name"] == "fixer"
+
+
+def test_orphans_with_none_skips_the_tagger(orphan_env):
+    code, out, _, _ = run(["orphans"], OrphanFake(orphan_state()))
+    assert (code, out) == (0, "no orphaned sessions\n")
+    assert [sids for sids in orphan_env if sids] == []
+
+
+def test_orphans_tagger_failure_says_so(orphan_env):
+    orphan_env.reply = None
+    code, out, err, _ = run(["orphans"], OrphanFake(orphan_state(*LOOSE)))
+    assert code == 0 and "fixer  → release (repo:app)" in out
+    assert err == "(topic tagging failed; structural tags only)\n"
+
+
+def test_orphans_score_file_merges_tags(orphan_env, tmp_path):
+    # the unrelated fourth session makes a tag shared by two rare enough to reach the minimum score
+    fake = lambda: OrphanFake(orphan_state(("s9", "fixer", "/work/solo"), LOOSE[3]))  # noqa: E731
+    _, out, _, _ = run(["orphans", "--no-model"], fake())
+    assert out == "fixer  → no match\nlonely  → no match\n"
+    scores = tmp_path / "f.json"
+    scores.write_text(json.dumps({"tags": {
+        "s9": {"topic:release": 3, "repo:mail": 3, "topic:Bad": 3, "topic:text": "3"},
+        "m2": {"topic:release": 99},
+        "nobody": {"topic:release": 3},
+    }}))
+    code, out, _, _ = run(["orphans", "--score", str(scores)], fake())
+    assert (code, out) == (0, "fixer  → mail (topic:release)\nlonely  → no match\n")
+    _, out, _, _ = run(["orphans", "--json", "--score", str(scores)], fake())
+    data = json.loads(out)
+    assert data["model"] == "supplied" and orphan_env == []
+    assert data["tags"]["s9"] == {"repo:solo": 3.0, "topic:release": 3.0}
+    assert data["tags"]["m2"] == {"repo:mail": 3.0, "topic:release": 3.0}
+    assert "nobody" not in data["tags"]
+
+
+@pytest.mark.parametrize("content", [None, b"nope", b"\xff", b"[]", b"{}", b'{"tags": []}', b'{"tags": {"s9": 3}}',
+                                     b"[" * 100_000])
+def test_orphans_malformed_score_file_is_usage_error(orphan_env, tmp_path, content):
+    scores = tmp_path / "f.json"
+    if content is not None:
+        scores.write_bytes(content)
+    code, out, err, f = run(["orphans", "--score", str(scores)], OrphanFake(orphan_state(*LOOSE)))
+    assert (code, out, f.ops) == (2, "", [])
+    assert err.startswith("fluffle: --score: ") and err.count("\n") == 1
