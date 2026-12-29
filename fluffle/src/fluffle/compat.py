@@ -9,6 +9,8 @@ change in any release:
 - `<config dir>/projects/*/<sid>.jsonl`: a session's transcript, whose presence means `--resume` works (bigbun).
   Its latest main-thread line's `cwd` is where the session's shell is now, and its assistant lines' `tool_use` inputs
   (`file_path`, `path`, `notebook_path`, Bash `command`) are where it works (glance's session-to-ticket links).
+  Its `user` lines and `queued_command` attachments hold what the human typed (first_prompts), and its `tool_use`
+  blocks what the session did lately (recent_actions).
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
 
@@ -274,6 +276,118 @@ def transcript_cwd(sid: str, env=None, cap: int = TRANSCRIPT_CAP) -> str | None:
     """Where session `sid` is working now, from its transcript; None when that can't be told."""
     path = transcript_path(sid, env)
     return last_cwd(path, cap) if path else None
+
+
+# --- transcripts: first prompts and recent actions (filters ported from the peek skill) ---------------------------
+
+# User-role text Claude Code writes itself: not something the human asked.
+_NOISE_PREFIXES = ("<task-notification", "<system-reminder", "<command-", "<local-command-", "<bash-",
+                   "Another Claude session sent a message", "Base directory for this skill:", "Caveat:")
+# A paste is either an inline block (its closing tag carries attributes; an unclosed block runs to the end of the
+# message) or the input box's `[Pasted text #1 +40 lines]` placeholder.
+_PASTED_RE = re.compile(r"<pasted_content\b[^>]*>.*?(?:</pasted_content\b[^>]*>|\Z)"
+                        r"|\[Pasted text #\d+(?: \+\d+ lines)?\]", re.DOTALL | re.IGNORECASE)
+_SECRET_RES = (
+    (re.compile(r"(?i)\bbearer\s+\S+"), "Bearer [redacted]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{8,}"), "[redacted]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{8,}"), "[redacted]"),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{8,}"), "[redacted]"),
+    (re.compile(r"(?i)\b(password|passwd|token|secret|api[_-]?key)(\s*[=:]\s*)\S+"), r"\1\2[redacted]"),
+)
+_TOOL_SUMMARY_KEYS = ("file_path", "path", "description", "pattern", "url", "query", "skill", "command")
+ACTION_TARGET_CLIP = 80
+
+
+def _clip(text: str, limit: int) -> str:
+    """`text` on one line with secrets redacted, at most `limit` characters (the last one `…` when cut)."""
+    text = " ".join(text.split())
+    for pattern, repl in _SECRET_RES:
+        text = pattern.sub(repl, text)
+    return text[: limit - 1] + "…" if len(text) > limit else text
+
+
+def _clean_user_text(text: str) -> str | None:
+    text = text.strip()
+    if not text or text.startswith(_NOISE_PREFIXES):
+        return None
+    return _PASTED_RE.sub("[pasted]", text)
+
+
+def _user_text(entry: dict) -> str | None:
+    """What the human typed on this main-thread line, or None."""
+    if entry.get("type") == "attachment":  # typed while the session was busy
+        att = entry.get("attachment")
+        if (isinstance(att, dict) and att.get("type") == "queued_command"
+                and att.get("humanTurn") and isinstance(att.get("prompt"), str)):
+            return _clean_user_text(att["prompt"])
+        return None
+    if entry.get("type") != "user":
+        return None
+    if entry.get("isMeta") or entry.get("isCompactSummary") or entry.get("isVisibleInTranscriptOnly"):
+        return None
+    origin = entry.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") != "human":
+        return None
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        content = "\n".join(b["text"] for b in content
+                            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    return _clean_user_text(content) if isinstance(content, str) else None
+
+
+def _tool_summary(name: str, args) -> str:
+    if isinstance(args, dict):
+        for key in _TOOL_SUMMARY_KEYS:
+            value = args.get(key)
+            if isinstance(value, str) and value.strip():
+                return f"{name} {_clip(value, ACTION_TARGET_CLIP)}"
+    return name
+
+
+def _main_entry(line: bytes) -> dict | None:
+    """A transcript line parsed, or None when it isn't a main-thread entry (or is cut off mid-write)."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) and entry.get("isSidechain") is not True else None
+
+
+def first_prompts(path: Path, n: int = 3, clip_at: int = 300, cap: int = TRANSCRIPT_CAP) -> list[str]:
+    """The human's first `n` prompts, oldest first, each clipped to `clip_at`. Reads at most `cap` bytes."""
+    prompts: list[str] = []
+    try:
+        with open(path, "rb") as f:
+            left = cap
+            while len(prompts) < n and left > 0 and (line := f.readline(left)):
+                left -= len(line)
+                entry = _main_entry(line)
+                if entry and (text := _user_text(entry)):
+                    prompts.append(_clip(text, clip_at))
+    except (OSError, ValueError):
+        return []
+    return prompts
+
+
+def recent_actions(path: Path, n: int = 10, cap: int = TRANSCRIPT_CAP) -> list[str]:
+    """The last `n` tool calls as `"<Tool> <target>"`, newest first. Reads back from the end, at most `cap` bytes."""
+    actions: list[str] = []
+    try:
+        for line in _lines_back(path, cap):
+            if len(actions) >= n:
+                break
+            entry = _main_entry(line)
+            if not entry or entry.get("type") != "assistant":
+                continue
+            message = entry.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, list):
+                actions += [_tool_summary(str(b.get("name") or "?"), b.get("input"))
+                            for b in reversed(content) if isinstance(b, dict) and b.get("type") == "tool_use"]
+    except (OSError, ValueError):
+        return []
+    return actions[: max(n, 0)]
 
 
 # --- the hook contract --------------------------------------------------------------------------------------------
