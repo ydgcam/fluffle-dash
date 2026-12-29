@@ -266,9 +266,9 @@ class AutoAssign(ModalScreen):
         ev.stop()
         ev.prevent_default()
         if ev.key == "c":
-            self.action_change()
+            self.action_change(ev.time)
         elif ev.key == "x":
-            self.action_skip()
+            self.action_skip(ev.time)
         elif ev.key == "Y":
             await self._accept_all(ev.time)
         else:
@@ -322,9 +322,22 @@ class AutoAssign(ModalScreen):
                 await self._accept(i, p, failed)
             self._safe_redraw()
 
-    def action_skip(self) -> None:
+    def _pressed_on(self, pressed: float, shown: bool = False) -> int | None:
+        """The open row a key pressed at `pressed` was made on, or None. A key queued behind an accept is handled after
+        the review advanced: if the highlight moved since the press (or, with `shown`, the row's proposal changed),
+        it is refused with a notice."""
+        rows = self.query_one("#rows", RowList)
         i = self._current()
         if i is None or self._rows[i].state != OPEN:
+            return None
+        if rows.moved_at > pressed or (shown and self._rows[i].shown_at > pressed):
+            self.notify("proposal updated: check it and press again", markup=False)
+            return None
+        return i
+
+    def action_skip(self, pressed: float) -> None:
+        i = self._pressed_on(pressed)
+        if i is None:
             return
         self._rows[i].state = SKIPPED
         self._redraw()
@@ -336,11 +349,11 @@ class AutoAssign(ModalScreen):
         except NoMatches:
             pass  # closed meanwhile
 
-    def action_change(self) -> None:
+    def action_change(self, pressed: float) -> None:
         from .switchboard import AskText, Picker  # the switchboard imports this module
 
-        i = self._current()
-        if i is None or self._rows[i].state != OPEN:
+        i = self._pressed_on(pressed, shown=True)
+        if i is None:
             return
         row = self._rows[i]
         sid = row.proposal.sid

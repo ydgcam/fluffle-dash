@@ -599,6 +599,52 @@ async def test_down_enter_click_mid_accept_sends_only_what_was_clicked():
     assert rows[1].startswith("  beta")
 
 
+async def test_x_pressed_mid_accept_does_not_skip_the_row_moved_to():
+    mutate, modal, host, said = _input_mid_accept("x")  # pressed on alpha while alpha's accept runs
+    rows, highlighted = await _run_mid_accept(host, modal)
+    assert mutate.ops == [invite(1, "o1", "app")]
+    assert said == ["proposal updated: check it and press again"]
+    assert rows[0].startswith("✓ alpha") and rows[1].startswith("  beta")  # beta is still open
+    assert highlighted == 1
+
+
+async def test_c_pressed_mid_accept_does_not_change_the_row_moved_to():
+    from fluffle.switchboard import Picker
+
+    mutate, modal, host, said = _input_mid_accept("c")
+    async with host.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        for _ in range(10):
+            await pilot.pause()
+        assert not isinstance(host.screen, Picker)  # no picker opened for beta
+        assert host.screen is modal
+    assert mutate.ops == [invite(1, "o1", "app")]
+    assert said == ["proposal updated: check it and press again"]
+
+
+async def test_c_pressed_before_the_row_changed_is_refused():
+    from textual import events
+
+    from fluffle.switchboard import Picker
+
+    modal = _modal()
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    host = Host(modal)
+    async with host.run_test() as pilot:
+        await pilot.pause()
+        key = events.Key("c", "c")  # pressed now, handled after the tagger's answer reached alpha's row
+        modal._rows[0].show(orphans.Proposal("o1", "existing", 2, None, ("o1",), ("topic:mail",), 9.0))
+        await modal.on_key(key)
+        await pilot.pause()
+        assert not isinstance(host.screen, Picker)
+        await pilot.press("c")  # a fresh press opens the picker
+        await pilot.pause()
+        assert isinstance(host.screen, Picker)
+    assert said == ["proposal updated: check it and press again"]
+
+
 async def test_down_then_enter_pressed_together_accepts_the_row_moved_to():
     mutate = Mutate()
     modal = _modal(mutate)
