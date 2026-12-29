@@ -8,7 +8,8 @@ import re
 import subprocess
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -27,6 +28,7 @@ TAGGER_MODEL = "sonnet"
 TAGGER_TIMEOUT = 90.0
 TOPIC_RE = re.compile(r"^topic:[a-z0-9][a-z0-9-]{0,39}$")
 TOPICS_MAX = 8
+DIGEST_WORKERS = 8
 BLOCK_MAX = 2000  # characters of one session's digest in the tagger's prompt
 # Three or more hyphens or look-alike dashes (U+2010 to U+2015), then the words of a fence line.
 FENCE_RE = re.compile(r"[-\u2010-\u2015]{3,}\s*(?:begin|end)\s+session", re.IGNORECASE)
@@ -369,16 +371,21 @@ def _is_weight(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def topic_weights(own: dict) -> dict[str, float]:
+    """The valid topic tags in one session's `{tag: weight}`, weights held to 1-3. Anything else is dropped."""
+    return {tag: float(min(max(weight, 1), 3)) for tag, weight in own.items()
+            if TOPIC_RE.fullmatch(tag) and _is_weight(weight)}
+
+
 def parse_tags(text: str, known: set[str]) -> dict[str, dict[str, float]]:
     """The valid topic tags in the tagger's output, per session id in `known`. Anything else is dropped."""
     tags = {}
     for sid, own in _json_object(compat.print_result_text(text) or "").items():
         if sid not in known or not isinstance(own, dict):
             continue
-        valid = [(tag, float(min(max(weight, 1), 3))) for tag, weight in own.items()
-                 if TOPIC_RE.fullmatch(tag) and _is_weight(weight)]
+        valid = topic_weights(own)
         if valid:
-            tags[sid] = dict(sorted(valid, key=lambda t: (-t[1], t[0]))[:TOPICS_MAX])
+            tags[sid] = dict(sorted(valid.items(), key=lambda t: (-t[1], t[0]))[:TOPICS_MAX])
     return tags
 
 
@@ -397,3 +404,36 @@ def topic_tags(digests: list[Digest], *, run=subprocess.run,
         return parse_tags(out.stdout, {d.sid for d in digests})
     except Exception:
         return None
+
+
+def collect(view: View, *, model: bool, extra: dict[str, dict[str, float]] | None = None, run=subprocess.run,
+            ) -> tuple[dict[str, Digest], dict[str, dict[str, float]], list[Proposal], str]:
+    """The whole pipeline: digests and merged tags by sid (orphans and members), one proposal per orphan, and what
+    the tagger did: "off", "done", "failed", or "supplied" when `extra` tags stand in for it. Blocks: call it off the
+    UI loop."""
+    rows = {r.get("sessionId"): r for r in view.sessions}
+    orphan_ids = list(dict.fromkeys(r["sessionId"] for r in orphan_sessions(view) if r.get("sessionId")))
+    wanted = {sid: rows[sid] for sid in orphan_ids}
+    for m in view.members:
+        sid = m["session_id"]
+        if sid:  # an away or pidless member has no row: its membership says enough to digest it
+            wanted[sid] = rows.get(sid) or {"sessionId": sid, "name": m["name"], "cwd": m["cwd"] or ""}
+    with ThreadPoolExecutor(max_workers=DIGEST_WORKERS) as pool:
+        digests = dict(zip(wanted, pool.map(digest, wanted.values())))
+
+    state, topical = "off", {}
+    if extra is not None:
+        state, topical = "supplied", extra
+    elif model:
+        found = topic_tags(list(digests.values()) if orphan_ids else [], run=run)  # no orphans: nothing to ask
+        state, topical = ("failed", {}) if found is None else ("done", found)
+    tags = {sid: _union([structural_tags(d), topical.get(sid, {})]) for sid, d in digests.items()}
+    return digests, tags, score(tags, view, orphan_ids), state
+
+
+def run_orphans(view: View, *, model: bool, extra: dict[str, dict[str, float]] | None = None,
+                run=subprocess.run) -> dict:
+    """`collect`, as the plain data `fluffle orphans --json` prints."""
+    digests, tags, proposals, state = collect(view, model=model, extra=extra, run=run)
+    return {"orphans": [asdict(digests[p.sid]) for p in proposals], "tags": tags,
+            "proposals": [asdict(p) for p in proposals], "model": state}
