@@ -14,9 +14,10 @@ change in any release:
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
 
-Each touchpoint has a fixture test (tests/test_compat.py) built from a scrubbed real sample, and `glance doctor`
-reports the running Claude Code version against TESTED_WITH. When Claude Code changes one of these, this module and
-its fixtures are what changes.
+Each touchpoint has a fixture test (tests/test_compat.py) built from a scrubbed real sample (the exception is
+claude-transcript-orphan.jsonl, hand-built in the shape the peek skill reads), and `glance doctor` reports the running
+Claude Code version against TESTED_WITH. When Claude Code changes one of these, this module and its fixtures are what
+changes.
 """
 
 import json
@@ -282,7 +283,8 @@ def transcript_cwd(sid: str, env=None, cap: int = TRANSCRIPT_CAP) -> str | None:
 
 # User-role text Claude Code writes itself: not something the human asked.
 _NOISE_PREFIXES = ("<task-notification", "<system-reminder", "<command-", "<local-command-", "<bash-",
-                   "Another Claude session sent a message", "Base directory for this skill:", "Caveat:")
+                   "Another Claude session sent a message", "Base directory for this skill:", "Caveat:",
+                   "[Request interrupted")
 # A paste is either an inline block (its closing tag carries attributes; an unclosed block runs to the end of the
 # message) or the input box's `[Pasted text #1 +40 lines]` placeholder.
 _PASTED_RE = re.compile(r"<pasted_content\b[^>]*>.*?(?:</pasted_content\b[^>]*>|\Z)"
@@ -294,7 +296,9 @@ _SECRET_RES = (
     (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{8,}"), "[redacted]"),
     (re.compile(r"(?i)\b(password|passwd|token|secret|api[_-]?key)(\s*[=:]\s*)\S+"), r"\1\2[redacted]"),
 )
-_TOOL_SUMMARY_KEYS = ("file_path", "path", "description", "pattern", "url", "query", "skill", "command")
+# First match wins: `command` is ahead of `description` so a Bash call shows what it ran.
+_TOOL_SUMMARY_KEYS = ("file_path", "path", "notebook_path", "command", "description", "pattern", "url", "query",
+                      "skill")
 ACTION_TARGET_CLIP = 80
 
 
