@@ -198,6 +198,72 @@ def test_transcript_cwd_gives_up_past_the_read_cap(tmp_path):
     assert compat.transcript_cwd(sid, env) == "/home/u/w"
 
 
+# --- first prompts and recent actions -----------------------------------------------------------------------------
+
+ORPHAN = FIX / "claude-transcript-orphan.jsonl"
+PROMPTS = ["Fix the cart total for ABC-12", "Now add a test for the empty cart", "Also check the discount path"]
+ACTIONS = ["Edit /work/app/src/a.py", "Bash git status", "Bash Run the tests", "Skill tdd", "Grep /work/app/src",
+           "Read /work/app/src/cart.py"]
+
+
+def _prompts(tmp_path, *texts):
+    path = tmp_path / "t.jsonl"
+    path.write_text("".join(json.dumps({"type": "user", "message": {"content": t}}) + "\n" for t in texts))
+    return path
+
+
+def test_first_prompts_reads_human_turns_in_order():
+    assert compat.first_prompts(ORPHAN, n=10) == PROMPTS
+    assert compat.first_prompts(ORPHAN) == PROMPTS
+    assert compat.first_prompts(ORPHAN, n=2) == PROMPTS[:2]
+    assert compat.first_prompts(ORPHAN, n=0) == []
+
+
+def test_first_prompts_stops_at_the_read_cap(tmp_path):
+    path = _prompts(tmp_path, "one", "x" * 2_000, "three")
+    assert compat.first_prompts(path, cap=1_000) == ["one"]
+
+
+def test_first_prompts_scrubs_pastes_and_clips(tmp_path):
+    path = _prompts(
+        tmp_path,
+        "see [Pasted text #1 +40 lines] and\n\n<pasted_content id=\"a\">private</pasted_content id=\"a\"> please",
+        "a" * 500,
+        "use password=hunter2 with Bearer abc.def",
+    )
+    pasted, long, secret = compat.first_prompts(path)
+    assert pasted == "see [pasted] and [pasted] please"
+    assert long == "a" * 299 + "…"
+    assert secret == "use password=[redacted] with Bearer [redacted]"
+    assert compat.first_prompts(path, clip_at=10)[1] == "a" * 9 + "…"
+
+
+def test_recent_actions_newest_first():
+    assert compat.recent_actions(ORPHAN) == ACTIONS
+    assert compat.recent_actions(ORPHAN, n=2) == ACTIONS[:2]
+    assert compat.recent_actions(ORPHAN, n=0) == []
+
+
+def test_recent_actions_shortens_and_scrubs_targets(tmp_path):
+    path = tmp_path / "t.jsonl"
+    path.write_text(_line("assistant", tools=[("TaskList", {}),
+                                              ("Bash", {"command": "export TOKEN=abc123\n" + "y" * 200})]) + "\n")
+    bash, bare = compat.recent_actions(path)
+    assert bare == "TaskList"
+    assert bash.startswith("Bash export TOKEN=[redacted] y") and bash.endswith("…")
+    assert len(bash) == len("Bash ") + 80
+
+
+def test_readers_degrade_on_missing_and_garbage(tmp_path):
+    empty, garbage = tmp_path / "empty.jsonl", tmp_path / "garbage.jsonl"
+    empty.write_text("")
+    garbage.write_bytes(b"not json\n\xff\xfe\n[1]\n\"x\"\n{\"type\": \"user\", \"message\": 3}\n"
+                        b"{\"type\": \"assistant\", \"message\": {\"content\": [1]}}\n{\"type\": \"assi")
+    for path in (tmp_path / "gone.jsonl", tmp_path, empty, garbage):
+        assert compat.first_prompts(path) == []
+        assert compat.recent_actions(path) == []
+
+
 # --- hooks --------------------------------------------------------------------------------------------------------
 
 
