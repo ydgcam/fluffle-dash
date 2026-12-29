@@ -202,7 +202,7 @@ def test_transcript_cwd_gives_up_past_the_read_cap(tmp_path):
 
 ORPHAN = FIX / "claude-transcript-orphan.jsonl"
 PROMPTS = ["Fix the cart total for ABC-12", "Now add a test for the empty cart", "Also check the discount path"]
-ACTIONS = ["Edit /work/app/src/a.py", "Bash git status", "Bash Run the tests", "Skill tdd", "Grep /work/app/src",
+ACTIONS = ["Edit /work/app/src/a.py", "Bash git status", "Bash npm test", "Skill tdd", "Grep /work/app/src",
            "Read /work/app/src/cart.py"]
 
 
@@ -213,6 +213,7 @@ def _prompts(tmp_path, *texts):
 
 
 def test_first_prompts_reads_human_turns_in_order():
+    assert "[Request interrupted by user]" in ORPHAN.read_text()
     assert compat.first_prompts(ORPHAN, n=10) == PROMPTS
     assert compat.first_prompts(ORPHAN) == PROMPTS
     assert compat.first_prompts(ORPHAN, n=2) == PROMPTS[:2]
@@ -252,6 +253,12 @@ def test_recent_actions_shortens_and_scrubs_targets(tmp_path):
     assert bare == "TaskList"
     assert bash.startswith("Bash export TOKEN=[redacted] y") and bash.endswith("…")
     assert len(bash) == len("Bash ") + 80
+
+
+def test_recent_actions_shows_a_notebooks_path(tmp_path):
+    path = tmp_path / "t.jsonl"
+    path.write_text(_line("assistant", tools=[("NotebookEdit", {"notebook_path": "/work/app/n.ipynb"})]) + "\n")
+    assert compat.recent_actions(path) == ["NotebookEdit /work/app/n.ipynb"]
 
 
 def test_readers_degrade_on_missing_and_garbage(tmp_path):
