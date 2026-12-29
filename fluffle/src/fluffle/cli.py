@@ -348,6 +348,9 @@ def _orphans(args, call, out, err) -> int:
         raise
     with _reading_reply():
         view = (orphans.view_from_overview if sid else orphans.view_from_state)(reply)
+    if not view.complete:
+        err.write(OLDER_FLUFFLED)
+        return 1
     if not view.sessions_fresh:
         err.write(f"fluffle: {orphans.SESSIONS_UNAVAILABLE}\n")
         return 1

@@ -847,6 +847,19 @@ def test_orphans_refuses_a_stale_session_list(orphan_env, monkeypatch, age, in_s
     assert orphan_env == []
 
 
+@pytest.mark.parametrize("key", ["removed", "sessions_age"])
+@pytest.mark.parametrize("in_session", [False, True])
+def test_orphans_refuses_an_older_fluffled(orphan_env, monkeypatch, key, in_session):
+    if in_session:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "b0")
+    st = orphan_state(*LOOSE)
+    del st[key]  # without "removed", a removed member would be proposed back into its fluffle
+    code, out, err, _ = run(["orphans"], OrphanFake(st))
+    assert (code, out) == (1, "")
+    assert err == "fluffle: fluffled is older than this command; restart it (fluffle --stop, then fluffle)\n"
+    assert orphan_env == []
+
+
 def test_orphans_json_is_cleaned_of_hidden_characters(orphan_env):
     st = orphan_state(("s9", "fix\u200ber\x1b", "/work/app"))
     _, out, _, _ = run(["orphans", "--json", "--no-model"], OrphanFake(st))

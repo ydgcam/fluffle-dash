@@ -1568,6 +1568,25 @@ async def test_U_refuses_while_the_session_list_is_stale(monkeypatch):
     assert said == [UNAVAILABLE] and calls == []
 
 
+async def test_U_refuses_with_an_older_fluffled_but_the_pane_still_lists(monkeypatch):
+    from fluffle import orphans
+    calls = []
+    monkeypatch.setattr(orphans, "collect", _fake_collect(calls))
+    st = base_state()
+    del st["removed"]  # an older fluffled: U can't tell who was removed from which fluffle
+    app = Switchboard(call=Fake(st))
+    said = []
+    monkeypatch.setattr(app, "notify", lambda message, **kw: said.append(message))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert text_of(app, "#unassigned-label") == "unassigned (1)"
+        await pilot.press("U")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+    assert said == ["fluffled is older than the switchboard; restart it (fluffle --stop, then fluffle)"]
+    assert calls == []
+
+
 async def test_mutate_reply_returns_the_reply_or_none_after_posting_the_error(monkeypatch):
     fake = Fake()
     app = Switchboard(call=fake)

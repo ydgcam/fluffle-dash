@@ -50,6 +50,7 @@ def session_label(s: dict, branch: str | None, now: float) -> str:
     return label
 
 
+OLDER_FLUFFLED = "fluffled is older than the switchboard; restart it (fluffle --stop, then fluffle)"
 PANE_COLUMNS = 26  # text columns in the unassigned list: #left less its border, the list's chrome and a scrollbar
 BRANCH_TTL = 60.0  # seconds a looked-up branch is shown before git is asked again
 
@@ -586,6 +587,9 @@ class Switchboard(App):
         if not self._main():
             return
         view = orphans.view_from_state(self.state)
+        if not view.complete:
+            self.notify(OLDER_FLUFFLED, markup=False)
+            return
         if not view.sessions_fresh:
             self.notify(orphans.SESSIONS_UNAVAILABLE, markup=False)
             return
