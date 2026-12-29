@@ -1387,3 +1387,143 @@ async def test_spawn_cancel_and_bad_dir_spawn_nothing(tmp_path, monkeypatch):
         await pilot.pause()
         assert len(app.screen_stack) == 1  # refused, with a notice
     assert sp.calls == []
+
+
+def _fake_collect(calls):
+    """orphans.collect without git or transcripts: one structural proposal for s9 into tooling."""
+    from fluffle import orphans
+
+    def collect(view, *, model, extra=None, run=None):
+        calls.append(model)
+        ids = [r["sessionId"] for r in orphans.orphan_sessions(view)]
+        digests = {sid: orphans.Digest(sid=sid, name="loose", cwd="/tmp/loose", status="idle", repo=None,
+                                       branch=None, prompts=(), actions=(), paths=(), tickets=()) for sid in ids}
+        tags = {sid: {"dir:loose": 1.0} for sid in ids}
+        proposals = [orphans.Proposal(sid, "existing", 1, None, (sid,), ("dir:loose",), 4.0) for sid in ids]
+        return digests, tags, proposals, "off"
+    return collect
+
+
+async def test_U_opens_modal_and_A_still_approves_always(monkeypatch):
+    from fluffle import orphans
+    from fluffle.autoassign import AutoAssign
+    monkeypatch.setenv("FLUFFLE_ORPHANS_MODEL", "off")
+    calls = []
+    monkeypatch.setattr(orphans, "collect", _fake_collect(calls))
+    monkeypatch.setattr(orphans, "topic_tags", lambda *a, **k: (_ for _ in ()).throw(AssertionError("model ran")))
+    fake = Fake()
+    app = Switchboard(call=fake, branch=branches)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("U")
+        await pilot.pause()
+        assert isinstance(app.screen, AutoAssign)
+        assert calls == [False]
+        assert text_of(app.screen, "#rows") == "  loose  → tooling (dir:loose)"
+        assert str(app.screen.query_one("#status").render()) == "structural tags only (model off)"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+        await pilot.press("A")
+        await pilot.pause()
+    assert fake.ops == [{"op": "decide", "msg_id": 7, "action": "approve_always"}]
+
+
+async def test_U_accept_invites_with_the_cached_branch_name(monkeypatch):
+    from fluffle import orphans
+    monkeypatch.setenv("FLUFFLE_ORPHANS_MODEL", "off")
+    monkeypatch.setattr(orphans, "collect", _fake_collect([]))
+    fake = Fake()
+    app = Switchboard(call=fake, branch=branches)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.pause()  # the unassigned pane has cached /tmp/loose's branch
+        app._branch = lambda cwd: (_ for _ in ()).throw(AssertionError("git on accept"))
+        await pilot.press("U")
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert str(app.screen.query_one("#rows").get_option_at_index(0).prompt).startswith("✓ loose")
+    assert fake.ops == [{"op": "invite", "fluffle_id": 1, "sid": "s9", "name": "loose@main", "brief": True}]
+
+
+async def test_U_refines_with_topic_tags_in_the_background(monkeypatch):
+    from fluffle import orphans
+    monkeypatch.delenv("FLUFFLE_ORPHANS_MODEL", raising=False)
+    monkeypatch.setattr(orphans, "collect", _fake_collect([]))
+    asked = []
+
+    def topic_tags(digests, **kw):
+        asked.append(sorted(d.sid for d in digests))
+        return {"s9": {"topic:mail": 3.0}}
+
+    def rescore(view, digests, tags, topical):
+        assert topical == {"s9": {"topic:mail": 3.0}} and tags == {"s9": {"dir:loose": 1.0}}
+        return tags, [orphans.Proposal("s9", "existing", 2, None, ("s9",), ("topic:mail",), 9.0)]
+
+    monkeypatch.setattr(orphans, "topic_tags", topic_tags)
+    monkeypatch.setattr(orphans, "rescore", rescore)
+    app = Switchboard(call=Fake())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("U")
+        for _ in range(5):
+            await pilot.pause()
+        assert asked == [["s9"]]
+        assert str(app.screen.query_one("#status").render()) == "topics tagged"
+        assert text_of(app.screen, "#rows") == "  loose  → mail (topic:mail)"
+
+
+async def test_U_tagging_failure_keeps_structural_rows(monkeypatch):
+    from fluffle import orphans
+    monkeypatch.delenv("FLUFFLE_ORPHANS_MODEL", raising=False)
+    monkeypatch.setattr(orphans, "collect", _fake_collect([]))
+    monkeypatch.setattr(orphans, "topic_tags", lambda digests, **kw: None)
+    app = Switchboard(call=Fake())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("U")
+        for _ in range(5):
+            await pilot.pause()
+        assert str(app.screen.query_one("#status").render()) == "structural tags only (tagging failed)"
+        assert text_of(app.screen, "#rows") == "  loose  → tooling (dir:loose)"
+
+
+async def test_U_with_no_unassigned_sessions_says_so(monkeypatch):
+    from fluffle import orphans
+    calls = []
+    monkeypatch.setattr(orphans, "collect", _fake_collect(calls))
+    st = base_state()
+    st["sessions"] = st["sessions"][:2]
+    app = Switchboard(call=Fake(st))
+    said = []
+    monkeypatch.setattr(app, "notify", lambda message, **kw: said.append(message))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("U")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+    assert said == ["no unassigned sessions"]
+
+
+async def test_mutate_reply_returns_the_reply_or_none_after_posting_the_error(monkeypatch):
+    fake = Fake()
+    app = Switchboard(call=fake)
+    said = []
+    monkeypatch.setattr(app, "notify", lambda message, **kw: said.append(message))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._mutate_reply({"op": "rename_fluffle", "fluffle_id": 1, "name": "x"}) == {"ok": True}
+        fake.mutate_error = "no such fluffle: 1"
+        assert await app._mutate_reply({"op": "rename_fluffle", "fluffle_id": 1, "name": "x"}) is None
+        assert await app._mutate({"op": "rename_fluffle", "fluffle_id": 1, "name": "x"}) is False
+    assert said == ["no such fluffle: 1", "no such fluffle: 1"]
+
+
+async def test_footer_shows_unassigned_and_auto_assign_keys():
+    app = Switchboard(call=Fake())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        lines = text_of(app, "#footer").splitlines()
+        assert "[u] unassigned" in lines[0] and "[U] auto-assign" in lines[0]
+        assert all(len(line) <= 100 for line in lines), lines

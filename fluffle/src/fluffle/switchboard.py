@@ -15,6 +15,7 @@ from textual.widgets import Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 from . import client, naming, orphans, spawn, workspace
+from .autoassign import AutoAssign
 from .modes import load as load_modes
 from .common import run_editor, tilde  # noqa: F401 (re-exported)
 from .text import full_text, hidden_count, plain  # noqa: F401 (re-exported)
@@ -164,7 +165,7 @@ class Switchboard(App):
         ("N", "rename", "rename"), ("j", "rejoin", "rejoin"), ("w", "restart_bigbun", "restart Big Bun"),
         ("B", "toggle_delegate", "delegate"), ("m", "focus_pane('members')", "members"),
         ("h", "focus_pane('held')", "held"), ("u", "focus_pane('unassigned')", "unassigned"),
-        ("q", "quit_app", "quit"),
+        ("U", "auto_assign", "auto-assign"), ("q", "quit_app", "quit"),
     ]
 
     def __init__(self, call=client.call, editor=None, branch=naming.git_branch,
@@ -370,8 +371,9 @@ class Switchboard(App):
         self.query_one("#log", Static).update(log)
         self.query_one("#held", OptionList).border_title = f"needs you: {len(held)}"
         self.query_one("#footer", Static).update(Text(
-            "[a]pprove [A]lways [e]dit [d]rop   [s]end [R]ules   [B] delegate"
-            f"{'   [w] restart Big Bun' if self._dead() else ''}\n"
+            "[a]pprove [A]lways [e]dit [d]rop   [s]end [R]ules   [B] delegate   "
+            # Two lines of at most 100 columns: the restart hint, when needed, stands in for the U keys.
+            f"{'[w] restart Big Bun' if self._dead() else '[u] unassigned [U] auto-assign'}\n"
             "[i]nvite [S]pawn [r]emove re[N]ame re[j]oin  [n]ew fluffle [C] rename [D] delete  "
             "tab: next fluffle"))
 
@@ -461,16 +463,20 @@ class Switchboard(App):
         return len(self.screen_stack) <= 1
 
     async def _mutate(self, op: dict) -> bool:
+        return await self._mutate_reply(op) is not None
+
+    async def _mutate_reply(self, op: dict) -> dict | None:
+        """Send `op` and poll; its reply, or None once the error has been posted."""
         try:
-            await asyncio.to_thread(self._call, op)
+            reply = await asyncio.to_thread(self._call, op)
         except client.DaemonError as e:
             self.notify(plain(str(e), 200), severity="error", markup=False)
-            return False
+            return None
         except client.NotRunning:
             self.notify("fluffled is not running", severity="error", markup=False)
-            return False
+            return None
         await self.poll()
-        return True
+        return reply if isinstance(reply, dict) else {}
 
     def _dead(self) -> bool:
         return bool(self._sock) and self._bigbun != "running"
@@ -565,6 +571,38 @@ class Switchboard(App):
                 self.push_screen(AskText("member name:", naming.default_name(s, branch)),
                                  lambda n: named(fluffle_id, n))
         self.push_screen(Picker(Text(f"add {plain(s.get('name') or '(unnamed)', 30)} to which fluffle?"), rows), picked)
+
+    async def action_auto_assign(self) -> None:
+        """Review a proposed fluffle for every unassigned session (fluffle.autoassign). Structural proposals show at
+        once; the tagging call refines them in the background unless the model is off."""
+        if not self._main():
+            return
+        view = orphans.view_from_state(self.state)
+        if not orphans.orphan_sessions(view):
+            self.notify("no unassigned sessions", markup=False)
+            return
+        try:
+            digests, tags, proposals, _ = await asyncio.to_thread(orphans.collect, view, model=False)
+        except Exception as e:
+            self.notify(f"could not gather unassigned sessions: {plain(str(e), 200)}", severity="error",
+                        markup=False)
+            return
+        if not self._main():
+            return  # another screen opened while the digests were gathered
+        if not proposals:
+            self.notify("no unassigned sessions", markup=False)
+            return
+
+        async def refine() -> list[orphans.Proposal] | None:
+            found = await asyncio.to_thread(orphans.topic_tags, list(digests.values()))
+            if found is None:
+                return None
+            return orphans.rescore(view, digests, tags, found)[1]
+
+        def cached_branch(cwd: str) -> str | None:
+            return self._branches.get(cwd, (None,))[0]  # never git: this runs on the UI loop
+        self.push_screen(AutoAssign(proposals, view, digests, self._mutate_reply,
+                                    None if orphans.model_disabled() else refine, branch_of=cached_branch))
 
     def action_next_fluffle(self) -> None:
         if self._main() and self._fluffles():

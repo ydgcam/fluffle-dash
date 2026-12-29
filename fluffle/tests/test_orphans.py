@@ -528,3 +528,22 @@ def test_collect_digests_away_members_and_merges_by_max_weight():
     assert result["tags"]["m1"] == {"topic:release": 3.0}
     assert result["tags"]["s9"]["topic:release"] == 2.0
     assert result["model"] == "done"
+
+
+def test_rescore_folds_topics_in_by_max_weight_and_scores_the_orphans_again():
+    view = orphans.View(
+        fluffles=[{"id": 1, "name": "web"}],
+        members=[{"fluffle_id": 1, "session_id": "m1", "name": "m1", "cwd": "/work/app"}],
+        sessions=[_row("o1"), _row("o2", started=2.0), _row("m1")],
+        removed=frozenset(), bigbun=None,
+    )
+    digests = {sid: _tagger_digest(sid) for sid in ("o1", "o2", "m1")}
+    tags = {"o1": {"repo:app": 3.0}, "o2": {"dir:b": 1.0, "topic:docs": 1.0}, "m1": {"repo:app": 3.0}}
+    topical = {"o1": {"topic:release": 3.0}, "o2": {"topic:docs": 3.0}, "m1": {"topic:release": 3.0},
+               "zz": {"topic:release": 3.0}}
+    merged, proposals = orphans.rescore(view, digests, tags, topical)
+    assert merged == {"o1": {"repo:app": 3.0, "topic:release": 3.0}, "o2": {"dir:b": 1.0, "topic:docs": 3.0},
+                      "m1": {"repo:app": 3.0, "topic:release": 3.0}}
+    assert tags["o2"] == {"dir:b": 1.0, "topic:docs": 1.0}  # the caller's tags are left alone
+    assert [(p.sid, p.kind, p.fluffle_id) for p in proposals] == [("o1", "existing", 1), ("o2", "none", None)]
+    assert proposals == orphans.score(merged, view, ["o1", "o2"])
