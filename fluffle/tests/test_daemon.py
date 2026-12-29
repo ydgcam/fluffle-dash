@@ -1406,6 +1406,16 @@ async def test_away_member_removed_after_ttl(h, monkeypatch):
     assert await eventually(lambda: h.store.member("s2").left is not None)
 
 
+async def test_a_member_reaped_by_the_away_ttl_is_not_listed_as_removed(h, monkeypatch):
+    monkeypatch.setattr(daemon, "AWAY_TTL", 0.1)
+    fluffle_id = await setup_fluffle(h)
+    _drop_row(h, "s2")
+    assert await eventually(lambda: h.store.member("s2").left is not None)
+    assert (await ok(h, {"op": "state"}))["removed"] == []  # resumed later, it may be proposed back
+    await ok(h, {"op": "remove", "sid": "s1"})
+    assert (await ok(h, {"op": "state"}))["removed"] == [{"fluffle_id": fluffle_id, "session_id": "s1"}]
+
+
 async def test_away_ttl_runs_from_away_not_from_joined(h, monkeypatch):
     monkeypatch.setattr(daemon, "AWAY_TTL", 1000.0)
     await setup_fluffle(h)

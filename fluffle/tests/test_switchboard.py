@@ -1587,6 +1587,52 @@ async def test_U_refuses_with_an_older_fluffled_but_the_pane_still_lists(monkeyp
     assert calls == []
 
 
+async def test_U_refuses_while_fluffled_is_down(monkeypatch):
+    from fluffle import orphans
+    calls = []
+    monkeypatch.setattr(orphans, "collect", _fake_collect(calls))
+    fake = Fake()
+    app = Switchboard(call=fake)
+    said = []
+    monkeypatch.setattr(app, "notify", lambda message, **kw: said.append(message))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        fake.raises = NotRunning()
+        await app.poll()
+        await pilot.press("U")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+    assert said == ["fluffled is not running"] and calls == []
+
+
+async def test_U_accept_all_posts_one_error_when_fluffled_stops(monkeypatch):
+    from fluffle import orphans
+    monkeypatch.setenv("FLUFFLE_ORPHANS_MODEL", "off")
+    monkeypatch.setattr(orphans, "collect", _fake_collect([]))
+
+    class Gone(Fake):
+        def __call__(self, op, *, timeout=5.0):
+            if op["op"] != "state":
+                self.ops.append(op)
+                raise NotRunning()
+            return super().__call__(op, timeout=timeout)
+
+    st = base_state()
+    st["sessions"].append(sess("s8", "loose2", "idle", "/tmp/loose2"))
+    fake = Gone(st)
+    app = Switchboard(call=fake)
+    said = []
+    monkeypatch.setattr(app, "notify", lambda message, **kw: said.append(message))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("U")
+        await pilot.pause()
+        await pilot.press("Y")
+        await pilot.pause()
+    assert [op["sid"] for op in fake.ops] == ["s9"]
+    assert said == ["fluffled is not running"]
+
+
 async def test_mutate_reply_returns_the_reply_or_none_after_posting_the_error(monkeypatch):
     fake = Fake()
     app = Switchboard(call=fake)

@@ -598,6 +598,19 @@ def test_prune_drops_stale_no_fluffle_notices_except_the_big_buns(store):
     assert {m.id for m in store.pending_to("s2")} == {fresh.id, in_fluffle.id}
 
 
+def test_removed_pairs_leaves_out_away_timeouts_when_given_the_ttl(store):
+    c = store.create_fluffle("c")
+    for sid in ("s1", "s2", "s3"):
+        store.add_member(c.id, sid, sid)
+    now = time.time()
+    with store._db:  # s1 reaped by the away TTL; s2 removed by the operator while away; s3 removed while present
+        store._db.execute("UPDATE members SET away=?, left=? WHERE session_id='s1'", (now - 200, now - 50))
+        store._db.execute("UPDATE members SET away=?, left=? WHERE session_id='s2'", (now - 200, now - 190))
+        store._db.execute("UPDATE members SET left=? WHERE session_id='s3'", (now - 10,))
+    assert store.removed_pairs() == [(c.id, "s1"), (c.id, "s2"), (c.id, "s3")]
+    assert store.removed_pairs(away_ttl=100.0) == [(c.id, "s2"), (c.id, "s3")]
+
+
 def test_removed_pairs_lists_removed_members_of_live_fluffles(store):
     c = store.create_fluffle("c")
     store.add_member(c.id, "s1", "one")

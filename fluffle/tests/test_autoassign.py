@@ -65,9 +65,9 @@ class Host(App):
         self.push_screen(self._modal)
 
 
-def _modal(mutate=None, refine=None, proposals=None, view=None, branches=None):
+def _modal(mutate=None, refine=None, proposals=None, view=None, branches=None, down=None):
     return AutoAssign(proposals or _proposals(), view or _view(), _digests(), mutate or Mutate(), refine,
-                      branch_of=lambda cwd: (branches or {}).get(cwd))
+                      branch_of=lambda cwd: (branches or {}).get(cwd), down=down or (lambda: False))
 
 
 def rows_of(modal):
@@ -89,8 +89,8 @@ async def test_rows_show_proposals_and_reasons():
         await pilot.pause()
         assert rows_of(modal) == [
             '  alpha  → tooling (repo:app, topic:release)',
-            '  beta  → new fluffle "tools" (with gamma)',
-            '  gamma  → new fluffle "tools" (with beta)',
+            '  beta  → new fluffle "tools" with gamma (repo:tools)',
+            '  gamma  → new fluffle "tools" with beta (repo:tools)',
             '  delta  → no match',
         ]
         assert status_of(modal) == "structural tags only (model off)"
@@ -211,10 +211,10 @@ async def test_change_to_new_fluffle_defaults_to_the_group_name_and_escape_keeps
         assert pilot.app.screen.query_one("Input").value == "tools"
         await pilot.press("escape")
         await pilot.pause()
-        assert rows_of(modal)[1] == '  beta  → new fluffle "tools" (with gamma)'
+        assert rows_of(modal)[1] == '  beta  → new fluffle "tools" with gamma (repo:tools)'
         await pilot.press("c", "escape")
         await pilot.pause()
-        assert rows_of(modal)[1] == '  beta  → new fluffle "tools" (with gamma)'
+        assert rows_of(modal)[1] == '  beta  → new fluffle "tools" with gamma (repo:tools)'
 
 
 async def test_change_to_skip_skips():
@@ -288,9 +288,9 @@ async def test_refine_updates_rows_and_status():
         assert status_of(modal) == "topics tagged"
         assert rows_of(modal) == [
             "✓ alpha  → tooling (repo:app, topic:release)",
-            '– beta  → new fluffle "tools"',  # gamma has left the group
-            '  gamma  → new fluffle "misc" (with delta)',
-            '  delta  → new fluffle "misc" (with gamma)',
+            '– beta  → new fluffle "tools" (repo:tools)',  # gamma has left the group
+            '  gamma  → new fluffle "misc" with delta (topic:misc)',
+            '  delta  → new fluffle "misc" with gamma (topic:misc)',
         ]
     assert mutate.ops == [invite(1, "o1", "app")]
 
@@ -435,6 +435,38 @@ async def test_mutate_that_raises_leaves_the_row_open():
     assert said
 
 
+async def test_Y_stops_at_the_first_failure_once_fluffled_is_down():
+    gone = []
+
+    class Down(Mutate):
+        async def __call__(self, op):
+            self.ops.append(op)
+            gone.append(True)  # the switchboard posted "fluffled is not running" and marked it down
+            return None
+
+    props = _proposals()
+    props[1] = orphans.Proposal("o2", "existing", 2, None, ("o2",), ("topic:mail",), 5.0)
+    mutate = Down()
+    modal = _modal(mutate, proposals=props, down=lambda: bool(gone))
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("Y")
+        await pilot.pause()
+        rows = rows_of(modal)
+    assert mutate.ops == [invite(1, "o1", "app")]  # one failure, not one per row
+    assert all(r.startswith("  ") for r in rows)
+
+
+async def test_Y_goes_on_past_a_failure_while_fluffled_is_up():
+    mutate = Mutate(fail={"invite"})
+    modal = _modal(mutate)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("Y")
+        await pilot.pause()
+    assert [op["op"] for op in mutate.ops] == ["invite", "new_fluffle", "invite", "invite"]
+
+
 async def test_escape_closes():
     modal = _modal()
     app = Host(modal)
@@ -452,11 +484,11 @@ async def test_new_row_lists_only_partners_still_open_in_its_group():
         await pilot.press("down", "enter")  # beta is accepted
         await pilot.pause()
         rows = rows_of(modal)
-        assert rows[1] == '✓ beta  → new fluffle "tools" (with gamma)'
-        assert rows[2] == '  gamma  → new fluffle "tools"'
+        assert rows[1] == '✓ beta  → new fluffle "tools" with gamma (repo:tools)'
+        assert rows[2] == '  gamma  → new fluffle "tools" (repo:tools)'
         await pilot.press("c", "home", "enter")  # gamma → tooling
         await pilot.pause()
-        assert rows_of(modal)[1] == '✓ beta  → new fluffle "tools"'
+        assert rows_of(modal)[1] == '✓ beta  → new fluffle "tools" (repo:tools)'
 
 
 async def test_Y_never_accepts_a_row_that_showed_no_match_when_pressed():
@@ -514,8 +546,9 @@ async def test_refine_landing_mid_Y_does_not_change_what_Y_sends():
             await pilot.pause()
         rows = rows_of(modal)
         assert rows[:3] == ["✓ alpha  → tooling (repo:app, topic:release)",
-                            '✓ beta  → new fluffle "tools"', '✓ gamma  → new fluffle "tools"']
-        assert rows[3] == '  delta  → new fluffle "odds"'
+                            '✓ beta  → new fluffle "tools" (repo:tools)',
+                            '✓ gamma  → new fluffle "tools" (repo:tools)']
+        assert rows[3] == '  delta  → new fluffle "odds" (topic:odds)'
     assert mutate.ops == [invite(1, "o1", "app"), {"op": "new_fluffle", "name": "tools"},
                           invite(11, "o2", "tools"), invite(11, "o3", "tools-2")]
 

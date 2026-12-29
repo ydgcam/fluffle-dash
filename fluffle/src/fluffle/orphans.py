@@ -35,6 +35,7 @@ TAGGER_MODEL = "sonnet"
 TAGGER_TIMEOUT = 90.0
 TOPIC_RE = re.compile(r"^topic:[a-z0-9][a-z0-9-]{0,39}$")
 TOPICS_MAX = 8
+JSON_STARTS_MAX = 64  # `{`s tried in the tagger's answer before it counts as having no JSON object
 DIGEST_WORKERS = 8
 BLOCK_MAX = 2000  # characters of one session's digest in the tagger's prompt
 # Three or more hyphens or look-alike dashes (U+2010 to U+2015), then the words of a fence line.
@@ -386,16 +387,17 @@ def tagger_argv() -> list[str]:
             "--output-format", "json"]
 
 
-def _json_object(text: str) -> dict:
-    """The JSON object starting at the first `{` of `text`, or {}."""
-    start = text.find("{")
-    if start < 0:
-        return {}
-    try:
-        found, _ = json.JSONDecoder().raw_decode(text, start)
-    except (ValueError, RecursionError):
-        return {}
-    return found if isinstance(found, dict) else {}
+def _json_object(text: str) -> dict | None:
+    """The first JSON object in `text` that starts at a `{` (prose may hold braces before it), or None."""
+    decoder, start = json.JSONDecoder(), text.find("{")
+    for _ in range(JSON_STARTS_MAX):
+        if start < 0:
+            break
+        try:
+            return decoder.raw_decode(text, start)[0]  # starting at "{", a decoded value is always a dict
+        except (ValueError, RecursionError):
+            start = text.find("{", start + 1)
+    return None
 
 
 def _is_weight(v) -> bool:
@@ -405,9 +407,11 @@ def _is_weight(v) -> bool:
 
 
 def topic_weights(own: dict) -> dict[str, float]:
-    """The valid topic tags in one session's `{tag: weight}`, weights held to 1-3. Anything else is dropped."""
-    return {tag: float(min(max(weight, 1), 3)) for tag, weight in own.items()
-            if TOPIC_RE.fullmatch(tag) and _is_weight(weight)}
+    """The valid topic tags in one session's `{tag: weight}`, weights held to 1-3: at most TOPICS_MAX, the heaviest
+    first (ties alphabetical). Anything else is dropped. Used for the tagger's tags and supplied ones alike."""
+    valid = {tag: float(min(max(weight, 1), 3)) for tag, weight in own.items()
+             if TOPIC_RE.fullmatch(tag) and _is_weight(weight)}
+    return dict(sorted(valid.items(), key=lambda t: (-t[1], t[0]))[:TOPICS_MAX])
 
 
 def parse_scores(text: str) -> dict[str, dict[str, float]]:
@@ -428,31 +432,39 @@ def supplied_scores(found: object) -> dict[str, dict[str, float]]:
     return {sid: topic_weights(own) for sid, own in tags.items()}
 
 
+def _known_topics(found: dict, known: set[str]) -> dict[str, dict[str, float]]:
+    tags = {}
+    for sid, own in found.items():
+        if sid in known and isinstance(own, dict):
+            valid = topic_weights(own)
+            if valid:
+                tags[sid] = valid
+    return tags
+
+
 def parse_tags(text: str, known: set[str]) -> dict[str, dict[str, float]]:
     """The valid topic tags in the tagger's output, per session id in `known`. Anything else is dropped."""
-    tags = {}
-    for sid, own in _json_object(compat.print_result_text(text) or "").items():
-        if sid not in known or not isinstance(own, dict):
-            continue
-        valid = topic_weights(own)
-        if valid:
-            tags[sid] = dict(sorted(valid.items(), key=lambda t: (-t[1], t[0]))[:TOPICS_MAX])
-    return tags
+    return _known_topics(_json_object(compat.print_result_text(text) or "") or {}, known)
 
 
 def topic_tags(digests: list[Digest], *, run=subprocess.run,
                timeout: float = TAGGER_TIMEOUT) -> dict[str, dict[str, float]] | None:
     """Topic tags for `digests` from one model call. None when the call failed (it raised, exited nonzero, printed no
-    result or reported an error); {} when it worked but gave no valid tags. Blocks: call it off the UI loop."""
+    result, reported an error, or answered with text holding no JSON object); {} when it worked but gave no valid
+    tags. Blocks: call it off the UI loop."""
     if not digests:
         return {}
     try:
         # The state dir, as the courier: nothing from the caller's project loads.
         out = run(tagger_argv(), input=tagger_prompt(digests), capture_output=True, text=True, timeout=timeout,
                   encoding="utf-8", cwd=str(paths.state_dir()))
-        if out.returncode != 0 or compat.print_result_text(out.stdout) is None:
+        text = compat.print_result_text(out.stdout)
+        if out.returncode != 0 or text is None:
             return None
-        return parse_tags(out.stdout, {d.sid for d in digests})
+        found = _json_object(text)
+        if found is None:
+            return None if text.strip() else {}
+        return _known_topics(found, {d.sid for d in digests})
     except Exception:
         return None
 
@@ -470,10 +482,12 @@ def merge_tags(base: dict[str, dict[str, float]], topical: dict[str, dict[str, f
 def collect(view: View, *, model: bool, extra: dict[str, dict[str, float]] | None = None, run=subprocess.run,
             ) -> tuple[dict[str, Digest], dict[str, dict[str, float]], list[Proposal], str]:
     """The whole pipeline: digests and merged tags by sid (orphans and members), one proposal per orphan, and what
-    the tagger did: "off", "done", "failed", or "supplied" when `extra` tags stand in for it. Blocks: call it off the
-    UI loop."""
+    the tagger did: "off", "done", "failed", or "supplied" when `extra` tags stand in for it. With no orphans nothing
+    is digested or asked: all empty, and "off". Blocks: call it off the UI loop."""
     rows = {r.get("sessionId"): r for r in view.sessions}
     orphan_ids = _orphan_ids(view)
+    if not orphan_ids:
+        return {}, {}, [], "off"
     wanted = {sid: rows[sid] for sid in orphan_ids}
     for m in view.members:
         sid = m["session_id"]
@@ -486,7 +500,7 @@ def collect(view: View, *, model: bool, extra: dict[str, dict[str, float]] | Non
     if extra is not None:
         state, topical = "supplied", extra
     elif model:
-        found = topic_tags(list(digests.values()) if orphan_ids else [], run=run)  # no orphans: nothing to ask
+        found = topic_tags(list(digests.values()), run=run)
         state, topical = ("failed", {}) if found is None else ("done", found)
     tags = merge_tags({sid: structural_tags(d) for sid, d in digests.items()}, topical)
     return digests, tags, score(tags, view, orphan_ids), state
@@ -503,11 +517,11 @@ def rescore(view: View, digests: dict[str, Digest], tags: dict[str, dict[str, fl
 def run_orphans(view: View, *, model: bool, extra: dict[str, dict[str, float]] | None = None,
                 run=subprocess.run) -> dict:
     """`collect`, as the plain data `fluffle orphans --json` prints. "orphans" and "members" are digests: one per
-    proposal, and one per member session in View member order."""
+    proposal, and one per member session in View member order (none when there are no orphans)."""
     digests, tags, proposals, state = collect(view, model=model, extra=extra, run=run)
     members = dict.fromkeys(m["session_id"] for m in view.members if m["session_id"])
     return {"orphans": [asdict(digests[p.sid]) for p in proposals],
-            "members": [asdict(digests[sid]) for sid in members], "tags": tags,
+            "members": [asdict(digests[sid]) for sid in members if sid in digests], "tags": tags,
             "proposals": [asdict(p) for p in proposals], "model": state}
 
 

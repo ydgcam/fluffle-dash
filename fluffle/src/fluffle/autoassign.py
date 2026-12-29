@@ -90,7 +90,8 @@ class Row:
 class AutoAssign(ModalScreen):
     """Review proposed fluffles for unassigned sessions. `mutate` sends a daemon op and returns its reply, or None
     once it has posted the error; `refine` returns topical proposals, or None when tagging failed; no `refine` means
-    the model is off. `branch_of` gives a directory's cached branch, if any, without blocking."""
+    the model is off. `branch_of` gives a directory's cached branch, if any, without blocking. `down` says whether
+    fluffled has been found not running, which ends a `Y` pass at its first failure."""
     DEFAULT_CSS = """
     AutoAssign { align: center middle; }
     AutoAssign > Label, AutoAssign > Static, AutoAssign > OptionList { width: 90%; }
@@ -102,11 +103,12 @@ class AutoAssign(ModalScreen):
     def __init__(self, proposals: list[Proposal], view: View, digests: dict[str, Digest],
                  mutate: Callable[[dict], Awaitable[dict | None]],
                  refine: Callable[[], Awaitable[list[Proposal] | None]] | None,
-                 branch_of: Callable[[str], str | None] = lambda cwd: None):
+                 branch_of: Callable[[str], str | None] = lambda cwd: None,
+                 down: Callable[[], bool] = lambda: False):
         super().__init__()
         self._rows = [Row(p) for p in proposals]
         self._view, self._digests = view, digests
-        self._mutate, self._refine, self._branch_of = mutate, refine, branch_of
+        self._mutate, self._refine, self._branch_of, self._down = mutate, refine, branch_of, down
         self._created: dict[str, int] = {}  # new fluffle name -> its id, once made in this review
         self._lock = asyncio.Lock()  # one accept at a time, so a group's fluffle is made once
 
@@ -146,15 +148,15 @@ class AutoAssign(ModalScreen):
     def _label(self, row: Row) -> str:
         p = row.proposal
         lead = f"{MARKS[row.state]} {self._session_name(p.sid)}  → "
+        reason = f" ({plain(', '.join(p.shared), TAGS_WIDTH)})" if p.shared else ""
         if p.kind == "existing":
-            reason = f" ({plain(', '.join(p.shared), TAGS_WIDTH)})" if p.shared else ""
             return f"{lead}{self._fluffle_name(p.fluffle_id)}{reason}"
         if p.kind == "new":
             others = [self._session_name(r.proposal.sid) for r in self._rows
                       if r.state == OPEN and r.proposal.sid != p.sid and r.proposal.sid in p.group
                       and r.proposal.kind == "new" and r.proposal.new_name == p.new_name]
-            reason = f" (with {plain(', '.join(others), TAGS_WIDTH)})" if others else ""
-            return f'{lead}new fluffle "{plain(p.new_name or "", FLUFFLE_WIDTH)}"{reason}'
+            partners = f" with {plain(', '.join(others), TAGS_WIDTH)}" if others else ""
+            return f'{lead}new fluffle "{plain(p.new_name or "", FLUFFLE_WIDTH)}"{partners}{reason}'
         return f"{lead}no match"
 
     def _options(self) -> list[Option]:
@@ -319,7 +321,8 @@ class AutoAssign(ModalScreen):
                 self.notify("some proposals updated: check them and press Y again", markup=False)
             failed: set[str] = set()
             for i, p in shown:
-                await self._accept(i, p, failed)
+                if not await self._accept(i, p, failed) and self._down():
+                    break  # its error is posted; every other row would post it again
             self._safe_redraw()
 
     def _pressed_on(self, pressed: float, shown: bool = False) -> int | None:

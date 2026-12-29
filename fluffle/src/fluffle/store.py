@@ -398,11 +398,14 @@ class Store:
         ).fetchall()
         return [Member(*r) for r in rows]
 
-    def removed_pairs(self) -> list[tuple[int, str]]:
-        """(fluffle id, session id) of every departed membership in a fluffle that has not been deleted."""
+    def removed_pairs(self, away_ttl: float | None = None) -> list[tuple[int, str]]:
+        """(fluffle id, session id) of every departed membership in a fluffle that has not been deleted. Given the away
+        TTL, a member that left only because it stayed away that long (left - away >= away_ttl) is not counted."""
+        timed_out = "" if away_ttl is None else " AND NOT (m.away IS NOT NULL AND m.left - m.away >= ?)"
         rows = self._db.execute(
             "SELECT DISTINCT m.crew_id, m.session_id FROM members m JOIN crews c ON c.id=m.crew_id "
-            "WHERE m.left IS NOT NULL AND c.deleted IS NULL ORDER BY m.crew_id, m.session_id").fetchall()
+            f"WHERE m.left IS NOT NULL AND c.deleted IS NULL{timed_out} ORDER BY m.crew_id, m.session_id",
+            () if away_ttl is None else (away_ttl,)).fetchall()
         return [(r[0], r[1]) for r in rows]
 
     def active_session_ids(self) -> set[str]:

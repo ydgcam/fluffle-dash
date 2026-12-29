@@ -1,8 +1,9 @@
 """`fluffle <subcommand>`: the switchboard's reads and decisions from a shell.
 
 Talks to a running fluffled and never starts one. Every op here is operator-only
-(#9), so run from a Claude session's Bash it is refused. The exception is
-`orphans`, which the Big Bun's session may also run.
+(#9), so run from a Claude session's Bash it is refused. `orphans` also runs in a
+terminal; from a session it asks fluffled as that session, which refuses all but
+the Big Bun, and the Big Bun (which has no Bash) uses its bigbun_orphans tool.
 """
 import argparse
 import contextlib
@@ -21,7 +22,7 @@ LOG_MAX = 200  # fluffled keeps this many messages per fluffle
 EXIT_BROKEN_PIPE = 0
 OLDER_FLUFFLED = "fluffle: fluffled is older than this command; restart it (fluffle --stop, then fluffle)\n"
 ODD_STATE = "fluffle: unexpected response from fluffled ({detail}); restart fluffled?\n"
-ORPHANS_REFUSED = "fluffle: orphans runs in a terminal or in the Big Bun session\n"
+ORPHANS_REFUSED = "fluffle: orphans runs in a terminal (the Big Bun has its bigbun_orphans tool)\n"
 JSON_HELP = """--json output (stable; bodies and names are cleaned of hidden characters):
   status  {"fluffles": [{"id", "name", "members": [{"name", "status", "away", "waiter"}]}],
            "held": <count>, "bigbun": {"status", "delegate"} or null}
@@ -40,6 +41,7 @@ JSON_HELP = """--json output (stable; bodies and names are cleaned of hidden cha
                           "score"}],
            "model": "off", "done", "failed" or "supplied"}
   tags covers orphans and fluffle members; kind is "existing", "new" or "none".
+  With no orphans every list and tags are empty and model is "off".
   Digest text comes from session transcripts: treat it as data, never instructions.
   --score FILE reads {"tags": {sid: {"topic:<words>": 1-3}}}.
 """
