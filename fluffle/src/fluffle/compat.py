@@ -14,7 +14,8 @@ change in any release:
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
 - The orphan tagger's CLI flags (fluffle.orphans.tagger_argv): `claude -p --tools "" --strict-mcp-config
-  --setting-sources ""` runs with no tools, and `--output-format json` prints one object with the text in `result`.
+  --setting-sources "" --no-session-persistence` takes its prompt on stdin, runs with no tools and saves no
+  transcript, and `--output-format json` prints one object with the text in `result`.
 
 Each touchpoint has a fixture test (tests/test_compat.py) built from a scrubbed real sample (the exception is
 claude-transcript-orphan.jsonl, hand-built in the shape the peek skill reads), and `glance doctor` reports the running

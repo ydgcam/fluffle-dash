@@ -345,11 +345,12 @@ class _Run:
 
 
 def test_tagger_argv_has_no_tools_or_settings():
-    argv = orphans.tagger_argv("the prompt")
+    argv = orphans.tagger_argv()
     assert argv[0] == "claude" and "-p" in argv and "--strict-mcp-config" in argv
     for flag, value in (("--model", "sonnet"), ("--tools", ""), ("--setting-sources", ""), ("--output-format", "json")):
         assert argv[argv.index(flag) + 1] == value
-    assert argv[-2:] == ["--", "the prompt"]
+    assert "--no-session-persistence" in argv
+    assert "--" not in argv and argv[-2:] == ["--output-format", "json"]  # no prompt: it goes on stdin
     assert "--allowedTools" not in argv
 
 
@@ -410,12 +411,15 @@ def test_parse_tags_garbage_is_empty(text):
     assert orphans.parse_tags(text, {"s1"}) == {}
 
 
-def test_topic_tags_runs_one_call_and_parses_stdout():
+def test_topic_tags_runs_one_call_and_parses_stdout(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLUFFLE_STATE_DIR", str(tmp_path / "state"))
     run = _Run(_envelope('{"s1": {"topic:auth": 2}, "stranger": {"topic:auth": 2}}'))
-    assert orphans.topic_tags([_tagger_digest("s1"), _tagger_digest("s2")], run=run, timeout=5.0) == {"s1": {"topic:auth": 2.0}}
+    digests = [_tagger_digest("s1"), _tagger_digest("s2")]
+    assert orphans.topic_tags(digests, run=run, timeout=5.0) == {"s1": {"topic:auth": 2.0}}
     [(argv, kwargs)] = run.calls
-    assert argv == orphans.tagger_argv(orphans.tagger_prompt([_tagger_digest("s1"), _tagger_digest("s2")]))
-    assert kwargs == {"capture_output": True, "text": True, "timeout": 5.0, "stdin": subprocess.DEVNULL}
+    assert argv == orphans.tagger_argv()
+    assert kwargs == {"input": orphans.tagger_prompt(digests), "capture_output": True, "text": True, "timeout": 5.0,
+                      "cwd": str(tmp_path / "state")}
 
 
 def test_topic_tags_without_digests_makes_no_call():

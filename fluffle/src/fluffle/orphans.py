@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from fluffle import compat, naming
+from fluffle import compat, naming, paths
 
 STRUCTURAL_WEIGHTS = {"repo": 3.0, "ticket": 3.0, "branch": 2.0, "dir": 1.0, "path": 1.0}
 TICKET_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
@@ -171,17 +171,17 @@ def digest(session: dict, *, git_root: Callable[[str], str | None] = repo_root,
     transcript = _safe(lambda: compat.transcript_path(sid, env), None)
     root = _safe(lambda: git_root(cwd), None)
     head = _safe(lambda: branch(cwd), None)
-    prompts, actions, touched, paths = (), (), (), ()
+    prompts, actions, touched, dirs = (), (), (), ()
     if transcript:
         prompts = _safe(lambda: tuple(compat.first_prompts(transcript)), ())
         actions = _safe(lambda: tuple(compat.recent_actions(transcript)), ())
         touched = _safe(lambda: compat.work_trail(transcript).paths, ())
         if root:
-            paths = _safe(lambda: _top_dirs(touched, root), ())
+            dirs = _safe(lambda: _top_dirs(touched, root), ())
     tickets = dict.fromkeys(t for text in (head or "", name, *prompts, *touched) for t in _ticket_keys(text))
     return Digest(sid=sid, name=name, cwd=cwd, status=str(session.get("activity") or session.get("status") or ""),
                   repo=os.path.basename(root) if root else None, branch=head, prompts=prompts, actions=actions,
-                  paths=paths, tickets=tuple(tickets))
+                  paths=dirs, tickets=tuple(tickets))
 
 
 def structural_tags(d: Digest, home: str | None = None) -> dict[str, float]:
@@ -315,8 +315,8 @@ def model_disabled(env=None) -> bool:
 
 
 def _fenced_value(text: str) -> str:
-    """`text` as one line that can sit in an argv string and can't pass for a fence line."""
-    text = text.encode("utf-8", "replace").decode("utf-8")  # a lone surrogate can't be passed to a process
+    """`text` as one line that can be passed to a process and can't pass for a fence line."""
+    text = text.encode("utf-8", "replace").decode("utf-8")  # a lone surrogate can't be encoded
     return FENCE_RE.sub("[marker]", " ".join(text.replace("\0", "").split()))
 
 
@@ -339,13 +339,14 @@ def tagger_prompt(digests: list[Digest]) -> str:
     return "\n\n".join([TAGGER_INSTRUCTIONS, *(_block(d) for d in digests)])
 
 
-def tagger_argv(prompt: str) -> list[str]:
+def tagger_argv() -> list[str]:
     # The tagger reads untrusted transcript text, so it can do nothing but answer: no built-in tools, no MCP
-    # servers, no user/project settings (and so none of their hooks or allow rules).
+    # servers, no user/project settings (and so none of their hooks or allow rules). No saved transcript, which
+    # would keep a copy of the digests. The prompt goes on stdin: one argument has a size limit on Linux.
     return ["claude", "-p", "--model", TAGGER_MODEL,
             "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-            "--output-format", "json",
-            "--", prompt]
+            "--no-session-persistence",
+            "--output-format", "json"]
 
 
 def _json_object(text: str) -> dict:
@@ -397,8 +398,9 @@ def topic_tags(digests: list[Digest], *, run=subprocess.run,
     if not digests:
         return {}
     try:
-        out = run(tagger_argv(tagger_prompt(digests)), capture_output=True, text=True, timeout=timeout,
-                  stdin=subprocess.DEVNULL)
+        # The state dir, as the courier: nothing from the caller's project loads.
+        out = run(tagger_argv(), input=tagger_prompt(digests), capture_output=True, text=True, timeout=timeout,
+                  cwd=str(paths.state_dir()))
         return parse_tags(out.stdout, {d.sid for d in digests}) if out.returncode == 0 else {}
     except Exception:
         return {}
