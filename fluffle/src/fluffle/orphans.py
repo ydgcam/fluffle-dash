@@ -137,13 +137,14 @@ def digest(session: dict, *, git_root: Callable[[str], str | None] = repo_root,
     transcript = _safe(lambda: compat.transcript_path(sid, env), None)
     root = _safe(lambda: git_root(cwd), None)
     head = _safe(lambda: branch(cwd), None)
-    prompts, actions, paths = (), (), ()
+    prompts, actions, touched, paths = (), (), (), ()
     if transcript:
         prompts = _safe(lambda: tuple(compat.first_prompts(transcript)), ())
         actions = _safe(lambda: tuple(compat.recent_actions(transcript)), ())
+        touched = _safe(lambda: compat.work_trail(transcript).paths, ())
         if root:
-            paths = _safe(lambda: _top_dirs(compat.work_trail(transcript).paths, root), ())
-    tickets = dict.fromkeys(t for text in (head or "", name, *prompts, *paths) for t in TICKET_RE.findall(text))
+            paths = _safe(lambda: _top_dirs(touched, root), ())
+    tickets = dict.fromkeys(t for text in (head or "", name, *prompts, *touched) for t in TICKET_RE.findall(text))
     return Digest(sid=sid, name=name, cwd=cwd, status=str(session.get("activity") or session.get("status") or ""),
                   repo=os.path.basename(root) if root else None, branch=head, prompts=prompts, actions=actions,
                   paths=paths, tickets=tuple(tickets))
