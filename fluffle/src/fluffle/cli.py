@@ -348,6 +348,9 @@ def _orphans(args, call, out, err) -> int:
         raise
     with _reading_reply():
         view = (orphans.view_from_overview if sid else orphans.view_from_state)(reply)
+    if not view.sessions_fresh:
+        err.write(f"fluffle: {orphans.SESSIONS_UNAVAILABLE}\n")
+        return 1
     model = not args.no_model and not orphans.model_disabled() and extra is None
     result = orphans.run_orphans(view, model=model, extra=extra)
     if args.json:

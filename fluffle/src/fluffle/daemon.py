@@ -627,6 +627,11 @@ class Fluffled:
     def _removed(self) -> list[dict]:
         return [{"fluffle_id": fid, "session_id": sid} for fid, sid in self.store.removed_pairs()]
 
+    def _sessions_age(self) -> float | None:
+        """Seconds since the last good `agents()` listing, or None before the first. A failed listing keeps the old
+        rows, so readers check this before trusting "sessions" (fluffle.orphans.SESSIONS_STALE_AFTER)."""
+        return None if self.sessions_at == float("-inf") else time.monotonic() - self.sessions_at
+
     def op_state(self, req):
         fluffles = self.store.fluffles()
         return {
@@ -641,6 +646,7 @@ class Fluffled:
             "bigbun_past": self.store.bigbun_past(),
             "delegate": self.delegate,
             "removed": self._removed(),
+            "sessions_age": self._sessions_age(),
         }
 
     def op_roster(self, req):
@@ -677,6 +683,7 @@ class Fluffled:
             "delegate": self.delegate,
             "removed": self._removed(),
             "sessions": [r for r in self.sessions if r.get("pid")],
+            "sessions_age": self._sessions_age(),
             "bigbun": self.store.bigbun(),
         }
 

@@ -2,6 +2,8 @@ import copy
 import threading
 import time
 
+import pytest
+
 from fluffle.client import DaemonError, NotRunning
 from fluffle.switchboard import Switchboard
 
@@ -31,6 +33,8 @@ def base_state():
         "sessions": [sess("s1", "peek", "busy"), sess("s2", "mailer", "idle"),
                      sess("s9", "loose", "idle", "/tmp/loose")],
         "waiters": ["s1"],
+        "removed": [],
+        "sessions_age": 1.0,
     }
 
 
@@ -277,6 +281,44 @@ async def test_unassigned_pane_hidden_when_none():
         assert not app.query_one("#unassigned").display
         assert app.focused.id == "held"  # focus does not stay on a hidden list
         await pilot.press("u")
+        await pilot.pause()
+        assert app.focused.id == "held"
+
+
+UNAVAILABLE = "session list unavailable (claude agents failing); try again shortly"
+
+
+@pytest.mark.parametrize("age", ["missing", None, 31.0])
+async def test_unassigned_pane_says_so_when_the_session_list_is_stale(age):
+    st = base_state()
+    if age == "missing":
+        del st["sessions_age"]  # an older fluffled
+    else:
+        st["sessions_age"] = age
+    fake = Fake(st)
+    app = Switchboard(call=fake)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert text_of(app, "#unassigned-label") == "unassigned: session list unavailable"
+        assert app.query_one("#unassigned-label").display
+        assert not app.query_one("#unassigned").display
+        assert app.query_one("#unassigned").option_count == 0
+        fake.state["sessions_age"] = 2.0  # listing again
+        await app.poll()
+        await pilot.pause()
+        assert text_of(app, "#unassigned-label") == "unassigned (1)"
+        assert app.query_one("#unassigned").display
+
+
+async def test_unassigned_pane_gives_up_focus_when_the_list_goes_stale():
+    fake = Fake()
+    app = Switchboard(call=fake)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("u")
+        assert app.focused.id == "unassigned"
+        fake.state["sessions_age"] = 120.0
+        await app.poll()
         await pilot.pause()
         assert app.focused.id == "held"
 
@@ -1507,6 +1549,23 @@ async def test_U_with_no_unassigned_sessions_says_so(monkeypatch):
         await pilot.pause()
         assert len(app.screen_stack) == 1
     assert said == ["no unassigned sessions"]
+
+
+async def test_U_refuses_while_the_session_list_is_stale(monkeypatch):
+    from fluffle import orphans
+    calls = []
+    monkeypatch.setattr(orphans, "collect", _fake_collect(calls))
+    st = base_state()
+    st["sessions_age"] = 120.0
+    app = Switchboard(call=Fake(st))
+    said = []
+    monkeypatch.setattr(app, "notify", lambda message, **kw: said.append(message))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("U")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+    assert said == [UNAVAILABLE] and calls == []
 
 
 async def test_mutate_reply_returns_the_reply_or_none_after_posting_the_error(monkeypatch):

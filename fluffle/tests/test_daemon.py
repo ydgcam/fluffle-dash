@@ -459,6 +459,24 @@ async def test_state_carries_removed(h):
     assert state["removed"] == [{"fluffle_id": fluffle_id, "session_id": "s1"}]
 
 
+async def test_state_carries_the_age_of_the_last_good_listing(h):
+    await asyncio.sleep(0.1)  # a tick has listed sessions
+    assert 0 <= (await ok(h, {"op": "state"}))["sessions_age"] < 0.5
+    h.agents_fail = True
+    await asyncio.sleep(0.6)  # ticks keep failing: the age grows and the old rows stay
+    state = await ok(h, {"op": "state"})
+    assert state["sessions_age"] >= 0.5
+    assert [r["sessionId"] for r in state["sessions"]] == ["s1", "s2", "s3"]
+    h.agents_fail = False
+    await asyncio.sleep(0.1)
+    assert (await ok(h, {"op": "state"}))["sessions_age"] < 0.5
+
+
+async def test_sessions_age_is_none_before_any_good_listing(store):
+    fluffled = daemon.Fluffled(store, agents=lambda: [], courier=_no_courier)
+    assert fluffled.op_state({})["sessions_age"] is None
+
+
 async def test_unknown_op_and_bad_json(h):
     assert (await h.call({"op": "nope"}))["ok"] is False
     reader, writer = await asyncio.open_unix_connection(str(h.sock))
@@ -1906,6 +1924,14 @@ async def test_bigbun_overview_shape(h):
         "fluffle": "tooling", "from": "one", "to": "two", "kind": "request", "body": "run it"}
     assert isinstance(held["id"], int)
     assert r["delegate"] is False
+
+
+async def test_bigbun_overview_carries_the_listing_age(h):
+    await with_bigbun(h)
+    assert 0 <= (await ok(h, {"op": "bigbun_overview", "sid": BIGBUN}))["sessions_age"] < 0.5
+    h.agents_fail = True
+    await asyncio.sleep(0.6)
+    assert (await ok(h, {"op": "bigbun_overview", "sid": BIGBUN}))["sessions_age"] >= 0.5
 
 
 async def test_bigbun_overview_has_member_ids_sessions_and_removed(h):

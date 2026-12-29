@@ -223,7 +223,10 @@ def _orphan_view() -> orphans.View | str:
         return resp
     if "sessions" not in resp:  # without them every answer would be "no orphaned sessions"
         return OLDER_DAEMON
-    return orphans.view_from_overview(resp)
+    view = orphans.view_from_overview(resp)
+    if not view.sessions_fresh:
+        return orphans.SESSIONS_UNAVAILABLE
+    return view
 
 
 def _orphans_report() -> str:
