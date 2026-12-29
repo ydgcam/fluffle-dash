@@ -150,7 +150,7 @@ class Switchboard(App):
     #held { height: 30%; border: round $warning; }
     #detail-box { height: 30%; border: round $warning; padding: 0 1; }
     #detail-note { color: $warning; display: none; }
-    #footer { height: 2; text-wrap: nowrap; text-overflow: ellipsis; }
+    #footer { height: 3; text-wrap: nowrap; text-overflow: ellipsis; }
     #log { border: round $primary; height: 1fr; overflow-y: auto; }
     Picker, AskText { align: center middle; }
     Picker OptionList, AskText Input { width: 80%; }
@@ -371,10 +371,11 @@ class Switchboard(App):
         self.query_one("#log", Static).update(log)
         self.query_one("#held", OptionList).border_title = f"needs you: {len(held)}"
         self.query_one("#footer", Static).update(Text(
-            # Two lines of at most 100 columns, the restart hint included.
-            "[a]pprove [A]lways [e]dit [d]rop  [s]end [R]ules  [B] delegate  [U] auto-assign"
+            # One line per subject (held requests and the Big Bun, members, fluffles), each at most 100 columns.
+            "[a]pprove [A]lways [e]dit [d]rop  [s]end [R]ules  [B] delegate"
             f"{'  [w] restart Big Bun' if self._dead() else ''}\n"
-            "[i]nvite [S]pawn [r]emove re[N]ame re[j]oin  [u] unassigned  fluffle: tab [n]ew [C] rename [D]elete"))
+            "member: [i]nvite [S]pawn [r]emove re[N]ame re[j]oin  [u] unassigned [U] auto-assign\n"
+            "fluffle: [tab] next [n]ew [C] rename [D] delete"))
 
     def _orphans(self) -> list[dict]:
         return orphans.orphan_sessions(orphans.view_from_state(self.state))

@@ -1,5 +1,6 @@
 import asyncio
 
+from textual._time import get_time
 from textual.app import App
 
 from fluffle import orphans
@@ -540,9 +541,9 @@ async def test_concurrent_accepts_of_one_row_send_one_op_and_one_new_fluffle_per
     modal = _modal(mutate)
     async with Host(modal).run_test() as pilot:
         await pilot.pause()
-        await asyncio.gather(modal._accept_row(0), modal._accept_row(0))
+        await asyncio.gather(modal._accept_row(0, get_time()), modal._accept_row(0, get_time()))
         assert mutate.ops == [invite(1, "o1", "app")]
-        await asyncio.gather(modal._accept_row(1), modal._accept_row(1), modal._accept_row(2))
+        await asyncio.gather(modal._accept_row(1, get_time()), modal._accept_row(1, get_time()), modal._accept_row(2, get_time()))
         await pilot.pause()
     assert mutate.ops == [invite(1, "o1", "app"), {"op": "new_fluffle", "name": "tools"},
                           invite(11, "o2", "tools"), invite(11, "o3", "tools-2")]
@@ -558,3 +559,107 @@ async def test_change_to_new_fluffle_default_is_plain():
         await pilot.pause()
         value = pilot.app.screen.query_one("Input").value
         assert "\x1b" not in value and "\n" not in value
+
+
+def _key_mid_pass(key):
+    """A modal whose first op presses `key` (while delta still reads "no match"), then lets the tagger answer with
+    o4 → mail, all before that op returns."""
+    from textual import events
+
+    release = asyncio.Event()
+    host = []
+
+    async def refine():
+        await release.wait()
+        return [orphans.Proposal("o4", "existing", 2, None, ("o4",), ("topic:mail",), 9.0)]
+
+    class Slow(Mutate):
+        async def __call__(self, op):
+            if not self.ops:
+                ev = events.Key(key, key if len(key) == 1 else None)
+                ev.set_sender(host[0])
+                host[0]._driver.send_message(ev)
+                release.set()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return await super().__call__(op)
+
+    mutate = Slow()
+    modal = _modal(mutate, refine=refine)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    host.append(Host(modal))
+    return mutate, modal, host[0], said
+
+
+async def test_Y_pressed_during_a_Y_pass_ignores_a_proposal_shown_after_it():
+    mutate, modal, host, said = _key_mid_pass("Y")
+    async with host.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("Y")
+        for _ in range(10):
+            await pilot.pause()
+        assert rows_of(modal)[3] == "  delta  → mail (topic:mail)"
+    assert all(op.get("sid") != "o4" for op in mutate.ops), mutate.ops
+    assert "some proposals updated: check them and press Y again" in said
+
+
+async def test_enter_pressed_during_a_Y_pass_ignores_a_proposal_shown_after_it():
+    mutate, modal, host, said = _key_mid_pass("enter")
+    async with host.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("end")
+        await pilot.pause()
+        await pilot.press("Y")
+        for _ in range(10):
+            await pilot.pause()
+        assert rows_of(modal)[3] == "  delta  → mail (topic:mail)"
+    assert all(op.get("sid") != "o4" for op in mutate.ops), mutate.ops
+    assert said == ["proposal updated: check it and press again"]
+
+
+async def test_enter_without_a_refine_is_never_refused():
+    mutate = Mutate()
+    modal = _modal(mutate)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter", "enter", "enter")
+        await pilot.pause()
+    assert mutate.ops == [invite(1, "o1", "app"), {"op": "new_fluffle", "name": "tools"}, invite(11, "o2", "tools"),
+                          invite(11, "o3", "tools-2")]
+    assert said == []
+
+
+async def test_a_fresh_keypress_after_the_tagger_answered_accepts_the_new_proposal():
+    release = asyncio.Event()
+
+    async def refine():
+        await release.wait()
+        return [orphans.Proposal("o4", "existing", 2, None, ("o4",), ("topic:mail",), 9.0)]
+
+    class Slow(Mutate):
+        async def __call__(self, op):
+            release.set()  # the tagger answers while the first accept runs
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return await super().__call__(op)
+
+    mutate = Slow()
+    modal = _modal(mutate, refine=refine)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")  # alpha, on the structural proposal
+        for _ in range(4):
+            await pilot.pause()
+        assert rows_of(modal)[3] == "  delta  → mail (topic:mail)"
+        await pilot.press("end", "enter")  # pressed after delta's new proposal was on screen
+        await pilot.pause()
+        await pilot.press("Y")
+        await pilot.pause()
+    assert mutate.ops == [invite(1, "o1", "app"), invite(2, "o4", "misc"), {"op": "new_fluffle", "name": "tools"},
+                          invite(11, "o2", "tools"), invite(11, "o3", "tools-2")]
+    assert said == []
