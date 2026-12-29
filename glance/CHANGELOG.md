@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4 (2026-12-29)
+
+- Allow fluffle 0.2.
+
 ## 0.2.3 (2026-12-18)
 
 - naill down ticket reporting issue
