@@ -543,7 +543,8 @@ async def test_concurrent_accepts_of_one_row_send_one_op_and_one_new_fluffle_per
         await pilot.pause()
         await asyncio.gather(modal._accept_row(0, get_time()), modal._accept_row(0, get_time()))
         assert mutate.ops == [invite(1, "o1", "app")]
-        await asyncio.gather(modal._accept_row(1, get_time()), modal._accept_row(1, get_time()), modal._accept_row(2, get_time()))
+        now = get_time()
+        await asyncio.gather(modal._accept_row(1, now), modal._accept_row(1, now), modal._accept_row(2, now))
         await pilot.pause()
     assert mutate.ops == [invite(1, "o1", "app"), {"op": "new_fluffle", "name": "tools"},
                           invite(11, "o2", "tools"), invite(11, "o3", "tools-2")]
@@ -662,4 +663,137 @@ async def test_a_fresh_keypress_after_the_tagger_answered_accepts_the_new_propos
         await pilot.pause()
     assert mutate.ops == [invite(1, "o1", "app"), invite(2, "o4", "misc"), {"op": "new_fluffle", "name": "tools"},
                           invite(11, "o2", "tools"), invite(11, "o3", "tools-2")]
+    assert said == []
+
+
+def _click_now(modal, row):
+    """Click `row` of the review right now, as the driver would: the Click is made at this moment and forwarded."""
+    from textual.events import Click
+    from textual.pilot import _get_mouse_message_arguments
+
+    rows = modal.query_one("#rows")
+    modal._forward_event(Click(**_get_mouse_message_arguments(rows, (5, row + 1)), chain=1))
+
+
+async def test_click_accepts_row():
+    mutate = Mutate()
+    modal = _modal(mutate)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.click("#rows", offset=(5, 1))
+        await pilot.pause()
+        assert rows_of(modal)[0].startswith("✓ alpha")
+    assert mutate.ops == [invite(1, "o1", "app")]
+    assert said == []
+
+
+async def test_click_made_mid_Y_on_a_row_refined_after_it_is_refused():
+    release = asyncio.Event()
+
+    async def refine():
+        await release.wait()
+        return [orphans.Proposal("o4", "existing", 2, None, ("o4",), ("topic:mail",), 9.0)]
+
+    class Slow(Mutate):
+        async def __call__(self, op):
+            if not self.ops:
+                _click_now(modal, 3)  # delta, which still reads "no match"
+                release.set()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return await super().__call__(op)
+
+    mutate = Slow()
+    modal = _modal(mutate, refine=refine)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("Y")
+        for _ in range(10):
+            await pilot.pause()
+        assert rows_of(modal)[3] == "  delta  → mail (topic:mail)"
+    assert all(op.get("sid") != "o4" for op in mutate.ops), mutate.ops
+    assert said == ["proposal updated: check it and press again"]
+
+
+async def test_a_selection_without_a_click_is_refused():
+    mutate = Mutate()
+    modal = _modal(mutate)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        modal.query_one("#rows").action_select()
+        await pilot.pause()
+        assert rows_of(modal)[0].startswith("  alpha")
+    assert mutate.ops == []
+    assert said == ["proposal updated: check it and press again"]
+
+
+async def test_a_click_mid_accept_does_not_retarget_an_enter_pressed_before_it():
+    from textual import events
+
+    class Slow(Mutate):
+        async def __call__(self, op):
+            if not self.ops:  # alpha's accept is in flight: enter is pressed on alpha, then gamma is clicked
+                ev = events.Key("enter", None)
+                ev.set_sender(host)
+                host._driver.send_message(ev)
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                _click_now(modal, 2)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return await super().__call__(op)
+
+    props = _proposals()
+    props[2] = orphans.Proposal("o3", "none", None, None, ("o3",), (), 0.0)
+    mutate = Slow()
+    modal = _modal(mutate, proposals=props)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    host = Host(modal)
+    async with host.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        for _ in range(10):
+            await pilot.pause()
+    assert mutate.ops == [invite(1, "o1", "app")]
+    assert said == ["no match: c to choose a fluffle"]  # from the click on gamma only, not from a retargeted enter
+
+
+async def test_Y_notice_ignores_rows_that_changed_to_no_match():
+    from textual import events
+
+    release = asyncio.Event()
+
+    async def refine():
+        await release.wait()
+        return [orphans.Proposal("o4", "none", None, None, ("o4",), (), 1.0)]  # still no match, newly scored
+
+    class Slow(Mutate):
+        async def __call__(self, op):
+            if not self.ops:
+                ev = events.Key("Y", "Y")
+                ev.set_sender(host)
+                host._driver.send_message(ev)
+                release.set()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return await super().__call__(op)
+
+    mutate = Slow()
+    modal = _modal(mutate, refine=refine)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    host = Host(modal)
+    async with host.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("Y")
+        for _ in range(10):
+            await pilot.pause()
+        assert modal._rows[3].shown_at > modal._rows[0].shown_at  # delta's row did change after the second Y
     assert said == []
