@@ -89,10 +89,14 @@ def _started(row: dict) -> float:
 
 
 def orphan_sessions(view: View) -> list[dict]:
-    """Running sessions that are in no fluffle and aren't the Big Bun, oldest first."""
+    """Running sessions that are in no fluffle and aren't the Big Bun, oldest first. A session listed under several pids
+    appears once, as its oldest row."""
     taken = {m["session_id"] for m in view.members} | {view.bigbun}
     loose = [r for r in view.sessions if r.get("pid") and r.get("sessionId") not in taken]
-    return sorted(loose, key=_started)
+    first: dict = {}
+    for r in sorted(loose, key=_started):
+        first.setdefault(r.get("sessionId"), r)
+    return list(first.values())
 
 
 @dataclass(frozen=True)

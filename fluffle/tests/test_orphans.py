@@ -62,6 +62,12 @@ def test_orphan_sessions_orders_string_and_missing_start_times():
     assert [r["sessionId"] for r in orphans.orphan_sessions(view)] == ["s1", "s2", "s3"]
 
 
+def test_orphan_sessions_lists_a_session_with_several_pids_once():
+    rows = [_row("s9", pid=2, started=200.0), _row("s8", started=150.0), _row("s9", pid=1, started=100.0)]
+    loose = orphans.orphan_sessions(orphans.view_from_state({"sessions": rows}))
+    assert [(r["sessionId"], r["pid"]) for r in loose] == [("s9", 1), ("s8", 1)]
+
+
 def test_view_from_overview_matches_view_from_state():
     state, overview = _payloads()
     view = orphans.view_from_overview(overview)
