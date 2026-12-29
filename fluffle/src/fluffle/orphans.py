@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from fluffle import compat, naming, paths
+from fluffle.text import full_text, plain
 
 STRUCTURAL_WEIGHTS = {"repo": 3.0, "ticket": 3.0, "branch": 2.0, "dir": 1.0, "path": 1.0}
 TICKET_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
@@ -24,6 +25,7 @@ PATH_DIRS_MAX = 8
 MIN_SCORE = 3.0  # the least a shared-tag score must reach to mean anything
 MARGIN = 1.25  # how far the best fluffle must lead the runner-up
 SHARED_MAX = 5
+NO_ORPHANS = "no orphaned sessions"
 TAGGER_MODEL = "sonnet"
 TAGGER_TIMEOUT = 90.0
 TOPIC_RE = re.compile(r"^topic:[a-z0-9][a-z0-9-]{0,39}$")
@@ -389,6 +391,19 @@ def topic_weights(own: dict) -> dict[str, float]:
             if TOPIC_RE.fullmatch(tag) and _is_weight(weight)}
 
 
+def parse_scores(text: str) -> dict[str, dict[str, float]]:
+    """The topic tags in supplied `{"tags": {sid: {tag: weight}}}` JSON. Invalid tags are dropped; anything of
+    another shape raises ValueError with a one-line reason."""
+    try:
+        found = json.loads(text)
+    except (ValueError, RecursionError):
+        raise ValueError("not valid JSON") from None
+    tags = found.get("tags") if isinstance(found, dict) else None
+    if not isinstance(tags, dict) or not all(isinstance(own, dict) for own in tags.values()):
+        raise ValueError('expected {"tags": {sid: {tag: weight}}}')
+    return {sid: topic_weights(own) for sid, own in tags.items()}
+
+
 def parse_tags(text: str, known: set[str]) -> dict[str, dict[str, float]]:
     """The valid topic tags in the tagger's output, per session id in `known`. Anything else is dropped."""
     tags = {}
@@ -467,3 +482,31 @@ def run_orphans(view: View, *, model: bool, extra: dict[str, dict[str, float]] |
     digests, tags, proposals, state = collect(view, model=model, extra=extra, run=run)
     return {"orphans": [asdict(digests[p.sid]) for p in proposals], "tags": tags,
             "proposals": [asdict(p) for p in proposals], "model": state}
+
+
+def cleaned(value):
+    """`value` with hidden characters removed from every string in it."""
+    if isinstance(value, str):
+        return full_text(value)
+    if isinstance(value, dict):
+        return {k: cleaned(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [cleaned(v) for v in value]
+    return value
+
+
+def proposal_lines(result: dict, view: View) -> list[str]:
+    """`run_orphans`' proposals for a reader, one line per orphan; a single line saying so when there are none."""
+    fluffle_name = {f["id"]: f["name"] for f in view.fluffles}
+    names = {d["sid"]: plain(d["name"] or d["sid"][:8], 40) for d in result["orphans"]}
+    lines = []
+    for p in result["proposals"]:
+        if p["kind"] == "existing":
+            where = f"{plain(fluffle_name[p['fluffle_id']], 40)} ({plain(', '.join(p['shared']), 200)})"
+        elif p["kind"] == "new":
+            others = ", ".join(names[s] for s in p["group"] if s != p["sid"])
+            where = f'new fluffle "{plain(p["new_name"], 40)}" with {others}'
+        else:
+            where = "no match"
+        lines.append(f"{names[p['sid']]}  → {where}")
+    return lines or [NO_ORPHANS]

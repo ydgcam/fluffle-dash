@@ -323,45 +323,15 @@ def _spawn(args, st: dict, call, spawner, out, err, modes=None) -> int:
 
 
 def _read_scores(path: str) -> dict[str, dict[str, float]]:
-    """The topic tags in a `--score` file. Invalid tags are dropped; a file of the wrong shape is a usage error."""
+    """The topic tags in a `--score` file (orphans.parse_scores); an unusable file is a usage error."""
     try:
         with open(path, encoding="utf-8") as f:
-            found = json.load(f)
+            return orphans.parse_scores(f.read())
     except OSError as e:
         raise Usage(f"--score: {plain(e.strerror or str(e), 120)}") from None
-    except (ValueError, RecursionError):
-        raise Usage("--score: the file is not valid JSON") from None
-    tags = found.get("tags") if isinstance(found, dict) else None
-    if not isinstance(tags, dict) or not all(isinstance(own, dict) for own in tags.values()):
-        raise Usage('--score: expected {"tags": {sid: {tag: weight}}}')
-    return {sid: orphans.topic_weights(own) for sid, own in tags.items()}
-
-
-def _cleaned(value):
-    """`value` with hidden characters removed from every string in it."""
-    if isinstance(value, str):
-        return full_text(value)
-    if isinstance(value, dict):
-        return {k: _cleaned(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_cleaned(v) for v in value]
-    return value
-
-
-def _orphan_lines(result: dict, view: orphans.View) -> list[str]:
-    fluffle_name = {f["id"]: f["name"] for f in view.fluffles}
-    names = {d["sid"]: plain(d["name"] or d["sid"][:8], 40) for d in result["orphans"]}
-    lines = []
-    for p in result["proposals"]:
-        if p["kind"] == "existing":
-            where = f"{plain(fluffle_name[p['fluffle_id']], 40)} ({plain(', '.join(p['shared']), 200)})"
-        elif p["kind"] == "new":
-            others = ", ".join(names[s] for s in p["group"] if s != p["sid"])
-            where = f'new fluffle "{plain(p["new_name"], 40)}" with {others}'
-        else:
-            where = "no match"
-        lines.append(f"{names[p['sid']]}  → {where}")
-    return lines
+    except ValueError as e:  # UnicodeDecodeError included
+        reason = "the file is not UTF-8" if isinstance(e, UnicodeDecodeError) else str(e)
+        raise Usage(f"--score: {reason}") from None
 
 
 def _orphans(args, call, out, err) -> int:
@@ -380,10 +350,10 @@ def _orphans(args, call, out, err) -> int:
     model = not args.no_model and not orphans.model_disabled() and extra is None
     result = orphans.run_orphans(view, model=model, extra=extra)
     if args.json:
-        json.dump(_cleaned(result), out)
+        json.dump(orphans.cleaned(result), out)
         out.write("\n")
         return 0
-    for line in _orphan_lines(result, view) or ["no orphaned sessions"]:
+    for line in orphans.proposal_lines(result, view):
         out.write(line + "\n")
     if result["model"] == "failed":
         err.write("(topic tagging failed; structural tags only)\n")
