@@ -15,7 +15,7 @@ change in any release:
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
 - The orphan tagger's CLI flags (fluffle.orphans.tagger_argv): `claude -p --tools "" --strict-mcp-config
   --setting-sources "" --no-session-persistence` takes its prompt on stdin, runs with no tools and saves no
-  transcript, and `--output-format json` prints one object with the text in `result`.
+  transcript, and `--output-format json` prints one object with the text in `result` (print_result_text).
 
 Each touchpoint has a fixture test (tests/test_compat.py) built from a scrubbed real sample (the exception is
 claude-transcript-orphan.jsonl, hand-built in the shape the peek skill reads), and `glance doctor` reports the running
@@ -395,6 +395,23 @@ def recent_actions(path: Path, n: int = 10, cap: int = TRANSCRIPT_CAP) -> list[s
     except (OSError, ValueError):
         return []
     return actions[: max(n, 0)]
+
+
+# --- claude -p --output-format json -------------------------------------------------------------------------------
+
+
+def print_result_text(stdout: str) -> str | None:
+    """The model's text from a `claude -p --output-format json` run: the `result` of the last line that is a JSON
+    object with that key (warnings may surround it). None when there's no such line or `result` isn't text."""
+    for line in reversed(stdout.splitlines()):
+        try:
+            envelope = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(envelope, dict) and "result" in envelope:
+            result = envelope["result"]
+            return result if isinstance(result, str) else None
+    return None
 
 
 # --- the hook contract --------------------------------------------------------------------------------------------
