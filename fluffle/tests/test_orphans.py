@@ -211,3 +211,10 @@ def test_digest_survives_a_garbled_transcript(tmp_path):
     path.write_bytes(b"\xff\xfe\nnot json\n{\"type\": \"us")
     d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
     assert d.prompts == d.actions == d.paths == ()
+
+
+def test_standard_names_are_not_tickets(tmp_path):
+    env = _transcript(tmp_path, json.dumps(
+        {"type": "user", "message": {"content": "convert to UTF-8 per RFC-2119, fixes ABC-12"}}) + "\n")
+    d = orphans.digest(_row(SID), git_root=lambda cwd: None, branch=lambda cwd: None, env=env)
+    assert d.tickets == ("ABC-12",)
