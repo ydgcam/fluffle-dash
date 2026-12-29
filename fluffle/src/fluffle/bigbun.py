@@ -18,7 +18,7 @@ TEMPLATE = Path(__file__).resolve().with_name("bigbun_role.md")
 TOOLS = "Read,Grep,Glob"
 # Pre-allowed without a prompt: the Big Bun's own tools only (#14, #15), not
 # every fluffle tool. bigbun_decide still refuses unless delegate mode is on.
-ALLOWED = ("bigbun_overview", "bigbun_log", "bigbun_send", "bigbun_decide")
+ALLOWED = ("bigbun_overview", "bigbun_log", "bigbun_send", "bigbun_decide", "bigbun_orphans", "bigbun_orphans_score")
 
 
 def bigbun_dir() -> Path:

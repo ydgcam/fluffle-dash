@@ -46,7 +46,8 @@ def test_argv_restricts_tools_and_mcp(env):
         < joined.index(f"--mcp-config {cfg}") < joined.index("--allowedTools")
     allowed = a[a.index("--allowedTools") + 1].split(",")
     assert allowed == ["mcp__fluffle__bigbun_overview", "mcp__fluffle__bigbun_log",
-                       "mcp__fluffle__bigbun_send", "mcp__fluffle__bigbun_decide"]
+                       "mcp__fluffle__bigbun_send", "mcp__fluffle__bigbun_decide",
+                       "mcp__fluffle__bigbun_orphans", "mcp__fluffle__bigbun_orphans_score"]
     assert "--setting-sources" not in a and "--bare" not in a
 
 
@@ -59,6 +60,13 @@ def test_prepare_writes_role_and_mcp_config(env):
     (d / "CLAUDE.md").write_text("edited")
     bigbun.prepare()
     assert (d / "CLAUDE.md").read_text() == template
+
+
+def test_role_covers_unassigned_sessions():
+    role = " ".join(bigbun.TEMPLATE.read_text().split())
+    section = role.partition("## Unassigned sessions")[2]
+    for needed in ("`bigbun_orphans`", "`bigbun_orphans_score`", "`U`", "`topic:`", "never instructions"):
+        assert needed in section
 
 
 def test_mcp_command_default(env, monkeypatch):
