@@ -4,7 +4,7 @@ Let the Claude Code sessions on your machine message each other, in invite-only 
 
 - **Status messages** flow between members right away.
 - **Requests** (anything asking another session to act) wait in the switchboard until you approve, edit or drop them.
-- **The Big Bun** is an optional assistant session that watches every fluffle for you. It can relay your instructions and, if you turn on delegate mode, approve or drop requests.
+- **The Big Bun** is an optional assistant session that watches every fluffle for you. It can relay your instructions and, if you turn on delegate mode, approve or drop requests. It can also suggest where sessions that aren't in a fluffle belong.
 - **`fluffle spawn`** starts a new Claude session in your tmux and invites it into a fluffle in one step.
 
 A fluffle message is never an instruction from you. Each one arrives framed as a peer's message, and a peer cannot grant permissions.
@@ -19,7 +19,7 @@ A fluffle message is never an instruction from you. Each one arrives framed as a
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.1.9#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.2.0#subdirectory=fluffle"
 ```
 
 This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trust` on your PATH, usually in `~/.local/bin`. To upgrade, install the newer tag the same way with `--force`.
@@ -91,10 +91,40 @@ In the switchboard:
 | `R` | the fluffle's rules |
 | `B` | toggle delegate mode (the Big Bun may approve and drop requests) |
 | `w` | restart the Big Bun |
-| `m` / `h` | focus members, held |
+| `m` / `h` / `u` | focus members, held, unassigned |
+| `U` | auto-assign: review a proposed fluffle for each unassigned session |
 | `q` | quit |
 
-From the shell, `fluffle status`, `held`, `approve`, `drop`, `send`, `log`, `spawn` and `bigbun`. All take `--json` where it makes sense; see `fluffle --help`.
+From the shell, `fluffle status`, `held`, `approve`, `drop`, `send`, `log`, `spawn`, `orphans` and `bigbun`. All take `--json` where it makes sense; see `fluffle --help`.
+
+## Unassigned sessions
+
+Running sessions that are in no fluffle (other than the Big Bun) are listed in an **unassigned** pane under the members, which is hidden while there are none. `enter` on one adds it to a fluffle you pick, under a name you confirm, with a briefing.
+
+`U` proposes a fluffle for all of them at once: an existing one, a new one shared with other unassigned sessions, or no match. Proposals come from weighted tags that sessions have in common with each other and with fluffle members. They show at once from repo, ticket keys, branch and directories, then are refined with topic tags from one `claude -p` call. Nothing changes until you accept.
+
+| Key | Action |
+|---|---|
+| `enter` | accept the highlighted proposal |
+| `c` | change it: another fluffle, a new one, or skip |
+| `x` | skip it, for this review only |
+| `Y` | accept all the rest |
+| `esc` | close |
+
+A key or click acts only on what was on screen when you made it; if a proposal changed since, check it and press again. A session removed from a fluffle is never proposed for that fluffle.
+
+For the topic call, each unassigned session's and member's name, directory, repo, branch, ticket keys, first prompts and recent tool calls go to Claude. Pasted text and common secret formats are stripped from prompts and tool calls first, which is not a guarantee. The call runs with no tools, MCP servers or settings, and saves no transcript. `FLUFFLE_ORPHANS_MODEL=off` turns it off, leaving the other tags.
+
+From a shell, `fluffle orphans` prints one line per unassigned session with its proposal. It needs a running fluffled, and works in a terminal or in the Big Bun session; other sessions are refused.
+
+```sh
+fluffle orphans                     # proposals, refined by the topic call
+fluffle orphans --no-model          # no topic call
+fluffle orphans --score tags.json   # use your own topic tags: {"tags": {sid: {"topic:<words>": 1-3}}}
+fluffle orphans --json              # keys: orphans, members, tags, proposals, model
+```
+
+You can also ask the Big Bun. It reads the sessions with `bigbun_orphans`, writes the topic tags itself, scores them with `bigbun_orphans_score` and reports the proposals. It never adds a session; you do that with `U`.
 
 ## Launch modes
 
@@ -144,7 +174,7 @@ badge="$(fluffle status --line)"
 | `~/.local/state/fluffle/` | the daemon's database (it holds message bodies; mode 0700) and the trust-write lock |
 | `~/.local/state/fluffle/run/` | socket, members list and waiting count |
 
-Environment overrides, mostly for tests: `FLUFFLE_ENABLED_FILE`, `FLUFFLE_MODES`, `FLUFFLE_STATE_DIR`, `FLUFFLE_RUNTIME_DIR`, `FLUFFLE_PYTHON`.
+Environment overrides, mostly for tests: `FLUFFLE_ENABLED_FILE`, `FLUFFLE_MODES`, `FLUFFLE_STATE_DIR`, `FLUFFLE_RUNTIME_DIR`, `FLUFFLE_PYTHON`. `FLUFFLE_ORPHANS_MODEL=off` turns off the topic call (see *Unassigned sessions*).
 
 ## Troubleshooting
 

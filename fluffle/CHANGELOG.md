@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0 (2026-12-29)
+
+- The switchboard lists running sessions that are in no fluffle in an "unassigned (N)" pane. `u` focuses it, and
+  enter adds a session to a fluffle you pick, with a briefing.
+- `U` opens the auto-assign review: a proposed existing or new fluffle for each unassigned session, from weighted
+  shared tags. `enter` accepts, `c` changes, `x` skips, `Y` accepts the rest and `esc` closes. It acts only on
+  proposals that were on screen at the keypress or click. A removed member is never proposed for that fluffle.
+- The switchboard footer is now three rows.
+- `fluffle orphans [--json] [--no-model] [--score FILE]` does the same from a shell, in a terminal or in the Big Bun
+  session.
+- Topic tags come from one sandboxed `claude -p` call (no tools, no MCP servers, no settings, no saved transcript).
+  `FLUFFLE_ORPHANS_MODEL=off` turns it off.
+- The Big Bun has two new tools, `bigbun_orphans` and `bigbun_orphans_score`, and an "Unassigned sessions" section
+  in its role.
+- fluffled's `state` reply carries `removed`. `bigbun_overview` carries `removed`, `sessions`, `bigbun` and each
+  member's `session_id` and `cwd`.
+- `compat.first_prompts()`, `recent_actions()` and `print_result_text()` (the `claude -p --output-format json`
+  envelope). The tagger's CLI flags are listed as a touchpoint.
+- Restart fluffled after upgrading, and restart the Big Bun so it gets the new tools. To restart both, and the
+  switchboard: quit the workspace (`q`), run `fluffle --stop`, then `fluffle`.
+
 ## 0.1.9 (2026-12-25)
 
 - Spawn takes an optional starter prompt: `fluffle spawn ... -p/--prompt TEXT`, or a new step after the member
