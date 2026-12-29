@@ -14,7 +14,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
-from . import client, naming, spawn, workspace
+from . import client, naming, orphans, spawn, workspace
 from .modes import load as load_modes
 from .common import run_editor, tilde  # noqa: F401 (re-exported)
 from .text import full_text, hidden_count, plain  # noqa: F401 (re-exported)
@@ -38,6 +38,15 @@ def started_ago(started_at, now: float) -> str:
         if secs >= size:
             return f"{secs // size}{unit} ago"
     return f"{secs}s ago"
+
+
+def session_label(s: dict, branch: str | None, now: float) -> str:
+    """A session in a list: name, status, age, directory and, when known, branch."""
+    label = (f"{plain(s.get('name') or '(unnamed)', 20):<20}  {plain(s.get('status', ''), 6):<6}  "
+             f"{started_ago(s.get('startedAt'), now):>8}  {plain(tilde(str(s.get('cwd', ''))), 50)}")
+    if branch:
+        label += f"  ⎇ {plain(branch, 30)}"
+    return label
 
 
 MAX_THREAD_DEPTH = 4
@@ -118,6 +127,8 @@ class Switchboard(App):
     #banner { background: $error; color: $text; display: none; padding: 0 1; }
     #delegate { background: $error; color: $text; display: none; padding: 0 1; }
     #left { width: 34; border: round $primary; }
+    #members { height: 1fr; }
+    #unassigned { height: auto; max-height: 50%; }
     #held { height: 30%; border: round $warning; }
     #detail-box { height: 30%; border: round $warning; padding: 0 1; }
     #detail-note { color: $warning; display: none; }
@@ -135,7 +146,8 @@ class Switchboard(App):
         ("d", "decide('drop')", "drop"), ("R", "rules", "rules"),
         ("N", "rename", "rename"), ("j", "rejoin", "rejoin"), ("w", "restart_bigbun", "restart Big Bun"),
         ("B", "toggle_delegate", "delegate"), ("m", "focus_pane('members')", "members"),
-        ("h", "focus_pane('held')", "held"), ("q", "quit_app", "quit"),
+        ("h", "focus_pane('held')", "held"), ("u", "focus_pane('unassigned')", "unassigned"),
+        ("q", "quit_app", "quit"),
     ]
 
     def __init__(self, call=client.call, editor=None, branch=naming.git_branch,
@@ -165,6 +177,8 @@ class Switchboard(App):
                 yield Static(id="fluffles", markup=False)
                 yield Label("members")
                 yield OptionList(id="members")
+                yield Label("unassigned (0)", id="unassigned-label")
+                yield OptionList(id="unassigned")
             with Vertical():
                 yield OptionList(id="held")
                 with VerticalScroll(id="detail-box"):
@@ -312,6 +326,7 @@ class Switchboard(App):
             mlines.append((line, m["session_id"]))
         mem = self.query_one("#members", OptionList)
         self._rebuild(mem, [Option(Text(t), id=sid) for t, sid in mlines])
+        self._refresh_unassigned()
         opts = self.query_one("#held", OptionList)
         self._rebuild(opts, [Option(Text(
             f"HELD {plain(self._fluffle_name(h['fluffle_id']), 16)}: {plain(self._who(h['sender']), 12)}"
@@ -339,6 +354,22 @@ class Switchboard(App):
             f"{'   [w] restart Big Bun' if self._dead() else ''}\n"
             "[i]nvite [S]pawn [r]emove re[N]ame re[j]oin  [n]ew fluffle [C] rename [D] delete  "
             "tab: next fluffle"))
+
+    def _orphans(self) -> list[dict]:
+        return orphans.orphan_sessions(orphans.view_from_state(self.state))
+
+    def _refresh_unassigned(self) -> None:
+        """The sessions in no fluffle; the pane is hidden while there are none. Rows carry no branch: git is only
+        asked when one is picked."""
+        loose = self._orphans()
+        label = self.query_one("#unassigned-label", Label)
+        opts = self.query_one("#unassigned", OptionList)
+        label.update(f"unassigned ({len(loose)})")
+        now = time.time()
+        self._rebuild(opts, [Option(Text(session_label(s, None, now)), id=s["sessionId"]) for s in loose])
+        if not loose and opts.screen.focused is opts:
+            opts.screen.set_focus(opts.screen.query_one("#held"))
+        label.display = opts.display = bool(loose)
 
     @staticmethod
     def _shown_body(m: dict) -> str:
@@ -455,7 +486,42 @@ class Switchboard(App):
 
     def action_focus_pane(self, pane: str) -> None:
         if self._main():
-            self.query_one(f"#{pane}").focus()
+            widget = self.query_one(f"#{pane}")
+            if widget.display:
+                widget.focus()
+
+    async def on_option_list_option_selected(self, ev: OptionList.OptionSelected) -> None:
+        if ev.option_list.id == "unassigned":
+            await self.action_assign_selected()
+
+    async def action_assign_selected(self) -> None:
+        """Add the highlighted unassigned session to a fluffle picked from a list, with a briefing."""
+        opts = self.query_one("#unassigned", OptionList)
+        i = opts.highlighted
+        if not self._main() or i is None or i >= opts.option_count:
+            return
+        sid = opts.get_option_at_index(i).id
+        s = next((x for x in self._orphans() if x["sessionId"] == sid), None)
+        if s is None:
+            return
+        if not self._fluffles():
+            self.notify("no fluffles yet: create one with n", markup=False)
+            return
+        branch = await asyncio.to_thread(self._branch_of, str(s.get("cwd") or ""))
+        if not self._main():
+            return  # another screen opened while git ran
+        rows = [(Text(plain(c["name"], 40)), c["id"]) for c in self._fluffles()]
+
+        async def named(fluffle_id, name):
+            if name:
+                await self._mutate({"op": "invite", "fluffle_id": fluffle_id, "sid": sid, "name": name,
+                                    "brief": True})
+
+        def picked(fluffle_id):
+            if fluffle_id is not None:
+                self.push_screen(AskText("member name:", naming.default_name(s, branch)),
+                                 lambda n: named(fluffle_id, n))
+        self.push_screen(Picker(Text(f"add {plain(s.get('name') or '(unnamed)', 30)} to which fluffle?"), rows), picked)
 
     def action_next_fluffle(self) -> None:
         if self._main() and self._fluffles():
@@ -633,11 +699,7 @@ class Switchboard(App):
         rows = []
         for s in sessions:
             b = branch.get(str(s.get("cwd") or ""))
-            label = (f"{plain(s.get('name') or '(unnamed)', 20):<20}  {plain(s.get('status', ''), 6):<6}  "
-                     f"{started_ago(s.get('startedAt'), now):>8}  {plain(tilde(str(s.get('cwd', ''))), 50)}")
-            if b:
-                label += f"  ⎇ {plain(b, 30)}"
-            rows.append((Text(label), (s, naming.default_name(s, b))))
+            rows.append((Text(session_label(s, b, now)), (s, naming.default_name(s, b))))
 
         async def named(s, name):
             if name:

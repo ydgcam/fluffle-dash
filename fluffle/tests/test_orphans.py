@@ -56,6 +56,12 @@ def test_orphan_sessions_excludes_members_bigbun_and_pidless():
     assert [r["sessionId"] for r in orphans.orphan_sessions(view)] == ["s8", "s9"]
 
 
+def test_orphan_sessions_orders_string_and_missing_start_times():
+    rows = [_row("s3", started="200"), _row("s2", started=100.0), _row("s1", started=None)]
+    view = orphans.view_from_state({"sessions": rows})
+    assert [r["sessionId"] for r in orphans.orphan_sessions(view)] == ["s1", "s2", "s3"]
+
+
 def test_view_from_overview_matches_view_from_state():
     state, overview = _payloads()
     view = orphans.view_from_overview(overview)
