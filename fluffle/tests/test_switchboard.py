@@ -1525,5 +1525,21 @@ async def test_footer_shows_unassigned_and_auto_assign_keys():
     async with app.run_test() as pilot:
         await pilot.pause()
         lines = text_of(app, "#footer").splitlines()
-        assert "[u] unassigned" in lines[0] and "[U] auto-assign" in lines[0]
+        assert "[u] unassigned" in "\n".join(lines) and "[U] auto-assign" in "\n".join(lines)
         assert all(len(line) <= 100 for line in lines), lines
+
+
+async def test_footer_with_big_bun_down_keeps_every_key_within_100_columns():
+    app = Switchboard(call=Fake())
+    app._dead = lambda: True
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        footer = app.query_one("#footer")
+        lines = text_of(app, "#footer").splitlines()
+        assert len(lines) == 2 and all(len(line) <= 100 for line in lines), lines
+        assert "[w] restart Big Bun" in lines[0]
+        for key in ("[u] unassigned", "[U] auto-assign", "[B] delegate", "[i]", "[S]pawn", "[j]oin", "[n]", "[C]",
+                    "[D]", "tab", "[R]", "[s]"):
+            assert key in "\n".join(lines), key
+        rows = [footer.render_line(y).text.rstrip() for y in range(2)]
+        assert rows == lines  # nothing cropped at 100 columns

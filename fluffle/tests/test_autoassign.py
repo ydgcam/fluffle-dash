@@ -287,7 +287,7 @@ async def test_refine_updates_rows_and_status():
         assert status_of(modal) == "topics tagged"
         assert rows_of(modal) == [
             "✓ alpha  → tooling (repo:app, topic:release)",
-            '– beta  → new fluffle "tools" (with gamma)',
+            '– beta  → new fluffle "tools"',  # gamma has left the group
             '  gamma  → new fluffle "misc" (with delta)',
             '  delta  → new fluffle "misc" (with gamma)',
         ]
@@ -442,3 +442,119 @@ async def test_escape_closes():
         await pilot.press("escape")
         await pilot.pause()
         assert app.screen is not modal
+
+
+async def test_new_row_lists_only_partners_still_open_in_its_group():
+    modal = _modal()
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("down", "enter")  # beta is accepted
+        await pilot.pause()
+        rows = rows_of(modal)
+        assert rows[1] == '✓ beta  → new fluffle "tools" (with gamma)'
+        assert rows[2] == '  gamma  → new fluffle "tools"'
+        await pilot.press("c", "home", "enter")  # gamma → tooling
+        await pilot.pause()
+        assert rows_of(modal)[1] == '✓ beta  → new fluffle "tools"'
+
+
+async def test_Y_never_accepts_a_row_that_showed_no_match_when_pressed():
+    release = asyncio.Event()
+
+    async def refine():
+        await release.wait()
+        # delta was "no match" when Y was pressed; the tagger now proposes mail for it
+        return [orphans.Proposal("o4", "existing", 2, None, ("o4",), ("topic:mail",), 9.0)]
+
+    class Slow(Mutate):
+        async def __call__(self, op):
+            release.set()  # the tagger answers during the first op of the pass
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return await super().__call__(op)
+
+    mutate = Slow()
+    modal = _modal(mutate, refine=refine)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("Y")
+        for _ in range(4):
+            await pilot.pause()
+        assert status_of(modal) == "topics tagged"
+        assert rows_of(modal)[3] == "  delta  → mail (topic:mail)"  # proposed now, still waiting on the operator
+    assert all(op.get("sid") != "o4" for op in mutate.ops), mutate.ops
+
+
+async def test_refine_landing_mid_Y_does_not_change_what_Y_sends():
+    release = asyncio.Event()
+
+    async def refine():
+        await release.wait()
+        return [
+            orphans.Proposal("o1", "existing", 2, None, ("o1",), ("topic:mail",), 9.0),
+            orphans.Proposal("o2", "existing", 2, None, ("o2",), ("topic:mail",), 9.0),
+            orphans.Proposal("o3", "none", None, None, ("o3",), (), 0.0),
+            orphans.Proposal("o4", "new", None, "odds", ("o4", "o3"), ("topic:odds",), 4.0),
+        ]
+
+    class Slow(Mutate):
+        async def __call__(self, op):
+            release.set()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return await super().__call__(op)
+
+    mutate = Slow()
+    modal = _modal(mutate, refine=refine)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("Y")
+        for _ in range(4):
+            await pilot.pause()
+        rows = rows_of(modal)
+        assert rows[:3] == ["✓ alpha  → tooling (repo:app, topic:release)",
+                            '✓ beta  → new fluffle "tools"', '✓ gamma  → new fluffle "tools"']
+        assert rows[3] == '  delta  → new fluffle "odds"'
+    assert mutate.ops == [invite(1, "o1", "app"), {"op": "new_fluffle", "name": "tools"},
+                          invite(11, "o2", "tools"), invite(11, "o3", "tools-2")]
+
+
+async def test_enter_twice_on_one_row_invites_once():
+    mutate = Mutate()
+    modal = _modal(mutate, proposals=_proposals()[:1])
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter", "enter")
+        await pilot.pause()
+    assert mutate.ops == [invite(1, "o1", "app")]
+
+
+async def test_concurrent_accepts_of_one_row_send_one_op_and_one_new_fluffle_per_group():
+    class Slow(Mutate):
+        async def __call__(self, op):
+            for _ in range(3):
+                await asyncio.sleep(0)
+            return await super().__call__(op)
+
+    mutate = Slow()
+    modal = _modal(mutate)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await asyncio.gather(modal._accept_row(0), modal._accept_row(0))
+        assert mutate.ops == [invite(1, "o1", "app")]
+        await asyncio.gather(modal._accept_row(1), modal._accept_row(1), modal._accept_row(2))
+        await pilot.pause()
+    assert mutate.ops == [invite(1, "o1", "app"), {"op": "new_fluffle", "name": "tools"},
+                          invite(11, "o2", "tools"), invite(11, "o3", "tools-2")]
+
+
+async def test_change_to_new_fluffle_default_is_plain():
+    props = _proposals()
+    props[1] = orphans.Proposal("o2", "new", None, "to\x1bols\nx", ("o2", "o3"), (), 4.0)
+    modal = _modal(proposals=props)
+    async with Host(modal).run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("down", "c", "down", "down", "enter")
+        await pilot.pause()
+        value = pilot.app.screen.query_one("Input").value
+        assert "\x1b" not in value and "\n" not in value

@@ -94,7 +94,9 @@ class AutoAssign(ModalScreen):
             reason = f" ({plain(', '.join(p.shared), TAGS_WIDTH)})" if p.shared else ""
             return f"{lead}{self._fluffle_name(p.fluffle_id)}{reason}"
         if p.kind == "new":
-            others = [self._session_name(s) for s in p.group if s != p.sid]
+            others = [self._session_name(r.proposal.sid) for r in self._rows
+                      if r.state == OPEN and r.proposal.sid != p.sid and r.proposal.sid in p.group
+                      and r.proposal.kind == "new" and r.proposal.new_name == p.new_name]
             reason = f" (with {plain(', '.join(others), TAGS_WIDTH)})" if others else ""
             return f'{lead}new fluffle "{plain(p.new_name or "", FLUFFLE_WIDTH)}"{reason}'
         return f"{lead}no match"
@@ -135,10 +137,11 @@ class AutoAssign(ModalScreen):
                 self._status("structural tags only (tagging failed)")
                 return
             by_sid = {p.sid: p for p in found}
-            for row in self._rows:
-                if row.state == OPEN and not row.changed and row.proposal.sid in by_sid:
-                    row.proposal = by_sid[row.proposal.sid]
-            self._redraw()
+            async with self._lock:  # never while an accept is acting on what a row showed
+                for row in self._rows:
+                    if row.state == OPEN and not row.changed and row.proposal.sid in by_sid:
+                        row.proposal = by_sid[row.proposal.sid]
+                self._redraw()
             self._status("topics tagged")
         except NoMatches:
             pass  # the review closed while the tagger ran
@@ -174,11 +177,11 @@ class AutoAssign(ModalScreen):
         self._created[name] = fluffle_id
         return fluffle_id
 
-    async def _accept(self, i: int, failed: set[str] | None = None) -> bool:
-        """Act on open row `i`: invite it, making its new fluffle first if need be. False leaves it open. A name in
-        `failed` is a new fluffle that couldn't be made in this pass: its rows are left alone."""
+    async def _accept(self, i: int, p: Proposal, failed: set[str] | None = None) -> bool:
+        """Act on `p`, what open row `i` showed when the operator pressed the key: invite it, making its new fluffle
+        first if need be. False leaves the row open. A name in `failed` is a new fluffle that couldn't be made in this
+        pass: its rows are left alone. Call it holding the lock."""
         row = self._rows[i]
-        p = row.proposal
         if row.state != OPEN or p.kind == "none":
             return False
         if p.kind == "new" and failed is not None and p.new_name in failed:
@@ -191,7 +194,7 @@ class AutoAssign(ModalScreen):
         op = {"op": "invite", "fluffle_id": fluffle_id, "sid": p.sid, "name": self._member_name(p.sid), "brief": True}
         if await self._send(op) is None:
             return False
-        row.proposal, row.state = p, ACCEPTED  # what was done, even if the tagger answered meanwhile
+        row.proposal, row.state = p, ACCEPTED  # what was done, even if the row changed while the key waited
         return True
 
     async def on_option_list_option_selected(self, ev: OptionList.OptionSelected) -> None:
@@ -199,20 +202,26 @@ class AutoAssign(ModalScreen):
         i = int(ev.option_id)
         if i >= len(self._rows):
             return
-        if self._rows[i].proposal.kind == "none" and self._rows[i].state == OPEN:
+        await self._accept_row(i)
+
+    async def _accept_row(self, i: int) -> None:
+        shown = self._rows[i].proposal  # what the operator saw when they pressed enter
+        if shown.kind == "none" and self._rows[i].state == OPEN:
             self.notify("no match: c to choose a fluffle", markup=False)
             return
         async with self._lock:
-            done = await self._accept(i)
+            done = await self._accept(i, shown)
             self._safe_redraw()
         if done:
             self._advance(i)
 
     async def action_accept_all(self) -> None:
+        # Exactly what the rows showed when Y was pressed: a proposal that arrives meanwhile is never accepted.
+        shown = [(i, r.proposal) for i, r in enumerate(self._rows) if r.state == OPEN and r.proposal.kind != "none"]
         async with self._lock:
             failed: set[str] = set()
-            for i in range(len(self._rows)):
-                await self._accept(i, failed)
+            for i, p in shown:
+                await self._accept(i, p, failed)
             self._safe_redraw()
 
     def action_skip(self) -> None:
@@ -256,7 +265,7 @@ class AutoAssign(ModalScreen):
                                        group=(sid,), shared=()))
             else:
                 default = row.proposal.new_name if row.proposal.kind == "new" else self._member_name(sid)
-                self.app.push_screen(AskText("new fluffle name:", default or ""), named)
+                self.app.push_screen(AskText("new fluffle name:", plain(default or "")), named)
 
         def named(name) -> None:
             if name:

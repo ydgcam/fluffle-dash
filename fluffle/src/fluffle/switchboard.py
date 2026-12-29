@@ -371,11 +371,10 @@ class Switchboard(App):
         self.query_one("#log", Static).update(log)
         self.query_one("#held", OptionList).border_title = f"needs you: {len(held)}"
         self.query_one("#footer", Static).update(Text(
-            "[a]pprove [A]lways [e]dit [d]rop   [s]end [R]ules   [B] delegate   "
-            # Two lines of at most 100 columns: the restart hint, when needed, stands in for the U keys.
-            f"{'[w] restart Big Bun' if self._dead() else '[u] unassigned [U] auto-assign'}\n"
-            "[i]nvite [S]pawn [r]emove re[N]ame re[j]oin  [n]ew fluffle [C] rename [D] delete  "
-            "tab: next fluffle"))
+            # Two lines of at most 100 columns, the restart hint included.
+            "[a]pprove [A]lways [e]dit [d]rop  [s]end [R]ules  [B] delegate  [U] auto-assign"
+            f"{'  [w] restart Big Bun' if self._dead() else ''}\n"
+            "[i]nvite [S]pawn [r]emove re[N]ame re[j]oin  [u] unassigned  fluffle: tab [n]ew [C] rename [D]elete"))
 
     def _orphans(self) -> list[dict]:
         return orphans.orphan_sessions(orphans.view_from_state(self.state))
