@@ -184,6 +184,97 @@ async def test_invite_survives_branch_lookup_error():
     assert fake.ops == [{"op": "invite", "fluffle_id": 1, "sid": "s9", "name": "loose"}]
 
 
+async def test_unassigned_pane_lists_orphans():
+    app = Switchboard(call=Fake())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert text_of(app, "#unassigned-label") == "unassigned (1)"
+        row = text_of(app, "#unassigned")
+        assert "loose" in row and "idle" in row and "/tmp/loose" in row
+        assert app.query_one("#unassigned-label").display and app.query_one("#unassigned").display
+
+
+async def test_unassigned_pane_hidden_when_none():
+    fake = Fake()
+    app = Switchboard(call=fake)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("u")
+        assert app.focused.id == "unassigned"
+        fake.state["sessions"] = fake.state["sessions"][:2]  # s9 gone
+        await app.poll()
+        await pilot.pause()
+        assert not app.query_one("#unassigned-label").display
+        assert not app.query_one("#unassigned").display
+        assert app.focused.id == "held"  # focus does not stay on a hidden list
+        await pilot.press("u")
+        await pilot.pause()
+        assert app.focused.id == "held"
+
+
+async def test_enter_on_unassigned_picks_fluffle_then_name_then_invites():
+    fake = Fake()
+    app = Switchboard(call=fake, branch=branches)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("u", "enter")
+        await pilot.pause()
+        rows = text_of(app.screen, "OptionList")
+        assert rows.splitlines() == ["tooling", "mail"]
+        await pilot.press("down", "enter")
+        await pilot.pause()
+        assert app.screen.query_one("Input").value == "loose@main"
+        await pilot.press("enter")
+        await pilot.pause()
+    assert fake.ops == [{"op": "invite", "fluffle_id": 2, "sid": "s9", "name": "loose@main", "brief": True}]
+
+
+async def test_unassigned_escape_at_either_modal_does_nothing():
+    fake = Fake()
+    app = Switchboard(call=fake, branch=branches)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("u", "enter")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("enter")  # pick tooling
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+    assert fake.ops == []
+
+
+async def test_unassigned_with_no_fluffles_says_how_to_make_one(monkeypatch):
+    st = base_state()
+    st.update(fluffles=[], members=[], held=[], sessions=[sess("s9", "loose")])
+    app = Switchboard(call=Fake(st))
+    said = []
+    monkeypatch.setattr(app, "notify", lambda message, **kw: said.append(message))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("u", "enter")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+    assert said == ["no fluffles yet: create one with n"]
+
+
+async def test_existing_invite_key_unchanged():
+    fake = Fake()
+    app = Switchboard(call=fake, branch=branches)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("i", "enter")
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert fake.ops == [{"op": "invite", "fluffle_id": 1, "sid": "s9", "name": "loose@main"}]
+
+
 async def test_rename_member_prefills_and_sends_op():
     fake = Fake()
     app = Switchboard(call=fake)

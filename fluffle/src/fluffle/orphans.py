@@ -80,11 +80,19 @@ def view_from_overview(ov: dict) -> View:
     return _view(ov, [(c.get("id"), m) for c in ov.get("fluffles", []) for m in c.get("members", [])])
 
 
+def _started(row: dict) -> float:
+    """startedAt as a number (a reply may carry it as a string); 0 when missing or unreadable."""
+    try:
+        return float(row.get("startedAt") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def orphan_sessions(view: View) -> list[dict]:
     """Running sessions that are in no fluffle and aren't the Big Bun, oldest first."""
     taken = {m["session_id"] for m in view.members} | {view.bigbun}
     loose = [r for r in view.sessions if r.get("pid") and r.get("sessionId") not in taken]
-    return sorted(loose, key=lambda r: r.get("startedAt") or 0.0)
+    return sorted(loose, key=_started)
 
 
 @dataclass(frozen=True)
