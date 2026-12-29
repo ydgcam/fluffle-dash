@@ -321,3 +321,16 @@ def test_claude_json_path_follows_config_dir(tmp_path, monkeypatch):
     assert compat.claude_json_path() == tmp_path / ".claude.json"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
     assert compat.claude_json_path() == tmp_path / "cfg" / ".claude.json"
+
+
+# --- claude -p --output-format json -------------------------------------------------------------------------------
+
+
+def test_print_result_text_reads_a_real_envelope():
+    stdout = "Warning: your sign-in expires soon\n" + fixture("claude-print-json.json")
+    assert compat.print_result_text(stdout) == '{"s1": {"topic:release": 2}}'
+
+
+@pytest.mark.parametrize("stdout", ["", "prose", "{truncated", "[1]", '{"type": "result"}', '{"result": null}'])
+def test_print_result_text_without_a_result_is_none(stdout):
+    assert compat.print_result_text(stdout) is None
