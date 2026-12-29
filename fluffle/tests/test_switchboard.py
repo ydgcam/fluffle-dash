@@ -1,4 +1,6 @@
 import copy
+import threading
+import time
 
 from fluffle.client import DaemonError, NotRunning
 from fluffle.switchboard import Switchboard
@@ -192,6 +194,73 @@ async def test_unassigned_pane_lists_orphans():
         row = text_of(app, "#unassigned")
         assert "loose" in row and "idle" in row and "/tmp/loose" in row
         assert app.query_one("#unassigned-label").display and app.query_one("#unassigned").display
+
+
+async def test_unassigned_pane_lists_a_session_with_two_pids_once():
+    st = base_state()
+    st["sessions"].append(dict(sess("s9", "loose", "idle", "/tmp/loose"), pid=2))
+    app = Switchboard(call=Fake(st), branch=branches)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.poll()
+        await pilot.pause()
+        assert text_of(app, "#unassigned-label") == "unassigned (1)"
+        assert app.query_one("#unassigned").option_count == 1
+
+
+async def test_unassigned_row_is_two_lines_with_branch_looked_up_off_the_ui_loop():
+    threads = []
+
+    def branch(cwd):
+        threads.append(threading.current_thread())
+        return branches(cwd)
+
+    app = Switchboard(call=Fake(), branch=branch)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        first, second = text_of(app, "#unassigned").split("\n")
+        assert first.split() == ["loose", "idle"]
+        assert second == "/tmp/loose  ⎇ main"
+        await app.poll()
+        await app.workers.wait_for_complete()
+    assert len(threads) == 1  # cached between polls
+    assert threads[0] is not threading.main_thread()
+
+
+async def test_unassigned_branch_is_refreshed_after_a_minute(monkeypatch):
+    current = ["main"]
+    app = Switchboard(call=Fake(), branch=lambda cwd: current[0])
+    now = [1000.0]
+    monkeypatch.setattr(app, "_clock", lambda: now[0])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        current[0] = "feature"
+        now[0] += 59
+        await app.poll()
+        await app.workers.wait_for_complete()
+        assert "⎇ main" in text_of(app, "#unassigned")
+        now[0] += 2
+        await app.poll()
+        await app.workers.wait_for_complete()
+        assert "⎇ feature" in text_of(app, "#unassigned")
+
+
+async def test_unassigned_row_clips_long_values_to_the_pane():
+    st = base_state()
+    st["sessions"][2] = dict(sess("s9", "n" * 40, "idle", "/tmp/" + "d" * 60),
+                             startedAt=(time.time() - 45 * 86400) * 1000)
+    app = Switchboard(call=Fake(st), branch=lambda cwd: "b" * 40)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        lines = text_of(app, "#unassigned").split("\n")
+        assert len(lines) == 2 and all(len(line) <= 26 for line in lines), lines
+        assert lines[0].endswith("ago") and "⎇ b" in lines[1]
+        opts = app.query_one("#unassigned")
+        assert opts.virtual_size.height == 2  # neither line wraps
 
 
 async def test_unassigned_pane_hidden_when_none():

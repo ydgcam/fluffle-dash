@@ -49,6 +49,23 @@ def session_label(s: dict, branch: str | None, now: float) -> str:
     return label
 
 
+PANE_COLUMNS = 26  # text columns in the unassigned list: #left less its border, the list's chrome and a scrollbar
+BRANCH_TTL = 60.0  # seconds a looked-up branch is shown before git is asked again
+
+
+def pane_label(s: dict, branch: str | None, now: float) -> str:
+    """A session in the narrow unassigned pane: name, status and age, then directory and branch."""
+    top = (f"{plain(s.get('name') or '(unnamed)', 12):<12} {plain(s.get('status', ''), 4):<4} "
+           f"{started_ago(s.get('startedAt'), now):>8}").rstrip()
+    cwd = tilde(str(s.get("cwd", "")))
+    if not branch:
+        return f"{top}\n{plain(cwd, PANE_COLUMNS)}"
+    sep = "  ⎇ "
+    room = PANE_COLUMNS - len(sep)
+    cwd = plain(cwd, room - min(len(plain(branch, room)), 10))  # a long branch keeps at least 10 columns
+    return f"{top}\n{cwd}{sep}{plain(branch, room - len(cwd))}"
+
+
 MAX_THREAD_DEPTH = 4
 
 
@@ -128,7 +145,7 @@ class Switchboard(App):
     #delegate { background: $error; color: $text; display: none; padding: 0 1; }
     #left { width: 34; border: round $primary; }
     #members { height: 1fr; }
-    #unassigned { height: auto; max-height: 50%; }
+    #unassigned { height: auto; max-height: 50%; text-wrap: nowrap; text-overflow: ellipsis; }
     #held { height: 30%; border: round $warning; }
     #detail-box { height: 30%; border: round $warning; padding: 0 1; }
     #detail-note { color: $warning; display: none; }
@@ -162,6 +179,9 @@ class Switchboard(App):
         self._call = call
         self._editor = editor or self._suspended_editor
         self._branch = branch  # cwd -> git branch or None; blocking, so run in a thread
+        self._branches: dict[str, tuple[str | None, float]] = {}  # cwd -> (branch, when looked up)
+        self._branches_pending: set[str] = set()
+        self._clock = time.monotonic
         self.state: dict = {}
         self.fluffle_idx = 0
         self._held_count: int | None = None
@@ -359,17 +379,40 @@ class Switchboard(App):
         return orphans.orphan_sessions(orphans.view_from_state(self.state))
 
     def _refresh_unassigned(self) -> None:
-        """The sessions in no fluffle; the pane is hidden while there are none. Rows carry no branch: git is only
-        asked when one is picked."""
+        """The sessions in no fluffle; the pane is hidden while there are none. Rows show the cached branch; missing
+        or old ones are looked up in the background, which redraws the pane."""
         loose = self._orphans()
         label = self.query_one("#unassigned-label", Label)
         opts = self.query_one("#unassigned", OptionList)
         label.update(f"unassigned ({len(loose)})")
         now = time.time()
-        self._rebuild(opts, [Option(Text(session_label(s, None, now)), id=s["sessionId"]) for s in loose])
+        self._rebuild(opts, [Option(Text(pane_label(s, self._branches.get(str(s.get("cwd") or ""), (None,))[0], now)),
+                                    id=s["sessionId"]) for s in loose])
+        self._want_branches({str(s.get("cwd") or "") for s in loose} - {""})
         if not loose and opts.screen.focused is opts:
             opts.screen.set_focus(opts.screen.query_one("#held"))
         label.display = opts.display = bool(loose)
+
+    def _want_branches(self, cwds: set[str]) -> None:
+        """Start a lookup for the directories whose branch is unknown or old and not already being asked about."""
+        now = self._clock()
+        stale = {c for c in cwds - self._branches_pending
+                 if c not in self._branches or now - self._branches[c][1] >= BRANCH_TTL}
+        if stale:
+            self._branches_pending |= stale
+            self.run_worker(self._fetch_branches(sorted(stale)))
+
+    async def _fetch_branches(self, cwds: list[str]) -> None:
+        try:
+            found = await asyncio.gather(*(asyncio.to_thread(self._branch_of, c) for c in cwds))
+            now = self._clock()
+            self._branches.update({c: (b, now) for c, b in zip(cwds, found)})
+        finally:
+            self._branches_pending.difference_update(cwds)
+        try:
+            self._refresh_unassigned()
+        except NoMatches:
+            pass  # the app is shutting down and its widgets are gone
 
     @staticmethod
     def _shown_body(m: dict) -> str:
