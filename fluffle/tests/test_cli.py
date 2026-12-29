@@ -785,8 +785,8 @@ def test_orphans_terminal_uses_state(orphan_env):
     assert f.ops == [{"op": "state"}]
     assert out.splitlines() == [
         "fixer  → release (repo:app, topic:release)",
-        'alpha  → new fluffle "other" with beta',
-        'beta  → new fluffle "other" with alpha',
+        'alpha  → new fluffle "other" with beta (repo:other)',
+        'beta  → new fluffle "other" with alpha (repo:other)',
         "lonely  → no match",
     ]
     assert [sorted(sids) for sids in orphan_env] == [sorted(["m1", "m2", "s9", "s10", "s11", "s12"])]
@@ -820,7 +820,9 @@ def test_orphans_json_shape(orphan_env, monkeypatch, argv, env):
     code, out, _, _ = run(["orphans", "--json", *argv], OrphanFake(orphan_state(*LOOSE)))
     data = json.loads(out)
     assert code == 0 and orphan_env == []
-    assert list(data) == ["orphans", "tags", "proposals", "model"]
+    assert list(data) == ["orphans", "members", "tags", "proposals", "model"]
+    assert [d["sid"] for d in data["members"]] == ["m1", "m2"]
+    assert list(data["members"][0]) == list(data["orphans"][0])
     assert data["model"] == "off"
     assert [d["sid"] for d in data["orphans"]] == ["s9", "s10", "s11", "s12"]
     assert data["orphans"][0]["prompts"] == ["do the thing"]
@@ -833,6 +835,19 @@ def test_orphans_json_is_cleaned_of_hidden_characters(orphan_env):
     st = orphan_state(("s9", "fix\u200ber\x1b", "/work/app"))
     _, out, _, _ = run(["orphans", "--json", "--no-model"], OrphanFake(st))
     assert json.loads(out)["orphans"][0]["name"] == "fixer"
+
+
+def test_orphans_json_carries_member_prompts_and_actions(orphan_env, monkeypatch):
+    def digest(session, **kwargs):
+        sid = session["sessionId"]
+        return orphans.Digest(sid=sid, name=session.get("name") or "", cwd="", status="idle", repo=None, branch=None,
+                              prompts=(f"prompt of {sid}\u200b",), actions=(f"Bash from {sid}",), paths=(),
+                              tickets=())
+
+    monkeypatch.setattr(orphans, "digest", digest)
+    _, out, _, _ = run(["orphans", "--json", "--no-model"], OrphanFake(orphan_state(*LOOSE)))
+    member = json.loads(out)["members"][0]
+    assert (member["prompts"], member["actions"]) == (["prompt of m1"], ["Bash from m1"])
 
 
 def test_orphans_with_none_skips_the_tagger(orphan_env):

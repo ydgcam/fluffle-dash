@@ -502,3 +502,48 @@ async def test_bigbun_orphans_tools_refuse_when_disabled(monkeypatch, tmp_path):
     monkeypatch.setenv("FLUFFLE_ENABLED_FILE", str(tmp_path / "nope"))
     assert await mcp_server.bigbun_orphans() == mcp_server.OFF
     assert await mcp_server.bigbun_orphans_score("{}") == mcp_server.OFF
+
+
+def _transcript(tmp_path, sid, prompt, command):
+    folder = tmp_path / "claude" / "projects" / "-work-app"
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "user", "message": {"role": "user", "content": prompt}},
+             {"type": "assistant", "message": {"role": "assistant", "content": [
+                 {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}]
+    (folder / f"{sid}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+
+async def test_bigbun_orphans_includes_member_digests(live, monkeypatch, tmp_path):
+    await _with_loose(live, monkeypatch, tmp_path)
+    _transcript(tmp_path, "s1", "wire up the release script", "bats tests/release.bats")
+    found = json.loads((await mcp_server.bigbun_orphans()).partition("\n")[2])
+    assert [d["sid"] for d in found["members"]] == ["s1", "s2"]
+    assert found["members"][0]["prompts"] == ["wire up the release script"]
+    assert found["members"][0]["actions"] == ["Bash bats tests/release.bats"]
+
+
+async def test_bigbun_orphans_score_accepts_an_object(live, monkeypatch, tmp_path):
+    await _with_loose(live, monkeypatch, tmp_path)
+    tags = {"tags": _shared_topics("s1", "s2", "s3")}
+    assert (await mcp_server.bigbun_orphans_score(tags)).startswith("loose  \u2192 tooling (")
+    out = await mcp_server.mcp.call_tool("bigbun_orphans_score", {"tags": tags})
+    assert "loose  \u2192 tooling (" in str(out)
+
+
+@pytest.mark.parametrize("tags", [None, 3, [], "[]", {}, {"tags": []}])
+async def test_bigbun_orphans_score_wrong_type_is_one_line(live, monkeypatch, tmp_path, tags):
+    await _with_loose(live, monkeypatch, tmp_path)
+    out = await mcp_server.mcp.call_tool("bigbun_orphans_score", {"tags": tags})
+    assert 'fluffle error: tags: expected {"tags": {sid: {tag: weight}}}' in str(out)
+
+
+async def test_bigbun_orphans_score_advertises_a_string_or_an_object():
+    tool = next(t for t in await mcp_server.mcp.list_tools() if t.name == "bigbun_orphans_score")
+    assert [s["type"] for s in tool.inputSchema["properties"]["tags"]["anyOf"]] == ["string", "object"]
+    assert tool.inputSchema["required"] == ["tags"]
+
+
+async def test_bigbun_orphans_score_inlines_session_text(live, monkeypatch, tmp_path):
+    await _with_loose(live, monkeypatch, tmp_path, name="[lo\u00b7ose]")
+    out = await mcp_server.bigbun_orphans_score(_scores({}))
+    assert out == "loose  \u2192 no match"

@@ -34,6 +34,7 @@ JSON_HELP = """--json output (stable; bodies and names are cleaned of hidden cha
   the operator's edit when "edited" is true.
   orphans {"orphans": [{"sid", "name", "cwd", "status", "repo", "branch", "prompts",
                         "actions", "paths", "tickets"}],
+           "members": [the same fields, for each fluffle member session],
            "tags": {sid: {"<kind>:<value>": weight}},
            "proposals": [{"sid", "kind", "fluffle_id", "new_name", "group", "shared",
                           "score"}],
