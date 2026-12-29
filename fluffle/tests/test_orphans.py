@@ -1,6 +1,7 @@
 import json
 import math
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -468,12 +469,26 @@ def test_topic_tags_runs_one_call_and_parses_stdout(tmp_path, monkeypatch):
                       "encoding": "utf-8", "cwd": str(tmp_path / "state")}
 
 
+def test_parse_tags_tries_each_brace_until_one_starts_an_object():
+    text = _envelope('Keys are {sid} values; {"s1": {"topic:auth": 2}} is the answer')
+    assert orphans.parse_tags(text, {"s1"}) == {"s1": {"topic:auth": 2.0}}
+    assert orphans.topic_tags([_tagger_digest("s1")], run=_Run(text)) == {"s1": {"topic:auth": 2.0}}
+
+
+def test_supplied_scores_keep_the_eight_heaviest_like_the_tagger():
+    own = {f"topic:{c}": 1 for c in "kjihgfedcb"} | {"topic:z": 3}
+    got = orphans.supplied_scores({"tags": {"s1": own}})
+    assert list(got["s1"]) == ["topic:z", *(f"topic:{c}" for c in "bcdefgh")]
+    assert orphans.parse_scores(json.dumps({"tags": {"s1": own}})) == got
+    assert got["s1"] == orphans.parse_tags(_envelope(json.dumps({"s1": own})), {"s1"})["s1"]
+
+
 def test_parse_tags_reads_a_real_envelope():
     text = (FIX / "claude-print-json.json").read_text()
     assert orphans.parse_tags(text, {"s1"}) == {"s1": {"topic:release": 2.0}}
 
 
-@pytest.mark.parametrize("result", ["just prose", "{}", '{"stranger": {"topic:a": 2}}'])
+@pytest.mark.parametrize("result", ["", "{}", '{"stranger": {"topic:a": 2}}', '{"s1": {"repo:x": 3}}'])
 def test_topic_tags_with_no_valid_tags_is_empty(result):
     assert orphans.topic_tags([_tagger_digest("s1")], run=_Run(_envelope(result))) == {}
 
@@ -491,6 +506,9 @@ def test_topic_tags_without_digests_makes_no_call():
     _Run("garbage"),
     _Run(_envelope(None)),
     _Run(_envelope('{"s1": {"topic:auth": 2}}', is_error=True)),
+    _Run(_envelope("just prose")),  # an answer, but not the JSON object asked for
+    _Run(_envelope("{not json} and {nor this}")),
+    _Run(_envelope('["topic:auth"]')),
 ])
 def test_topic_tags_failure_is_none(run):
     assert orphans.topic_tags([_tagger_digest("s1")], run=run) is None
@@ -540,6 +558,18 @@ def test_collect_model_states(model, extra, returncode, state, ran):
     assert [p.sid for p in proposals] == ["s9"]
 
 
+@pytest.mark.parametrize("model, extra", [(True, None), (False, None), (True, {"m1": {"topic:a": 3.0}})])
+def test_collect_with_no_orphans_digests_nothing_and_calls_nothing(monkeypatch, model, extra):
+    digested = []
+    monkeypatch.setattr(orphans, "digest", lambda session, **kw: digested.append(session) or _digest())
+    run = _tagger_run()
+    view = replace(_pipeline_view(), sessions=[])
+    assert orphans.collect(view, model=model, extra=extra, run=run) == ({}, {}, [], "off")
+    assert digested == [] and run.calls == []
+    result = orphans.run_orphans(view, model=model, extra=extra, run=run)
+    assert result == {"orphans": [], "members": [], "tags": {}, "proposals": [], "model": "off"}
+
+
 def test_collect_digests_away_members_and_merges_by_max_weight():
     run = _tagger_run('{"m1": {"topic:release": 3}, "s9": {"topic:release": 2}}')
     result = orphans.run_orphans(_pipeline_view(), model=True, run=run)
@@ -574,7 +604,7 @@ def test_run_orphans_lists_each_member_once_in_view_order():
         fluffles=[{"id": 1, "name": "a"}, {"id": 2, "name": "b"}],
         members=[{"fluffle_id": fid, "session_id": sid, "name": sid or "gone", "cwd": None}
                  for fid, sid in ((1, "m2"), (1, None), (2, "m1"), (2, "m2"))],
-        sessions=[], removed=frozenset(), bigbun=None,
+        sessions=[_row("o1")], removed=frozenset(), bigbun=None,
     )
     result = orphans.run_orphans(view, model=False)
     assert [d["sid"] for d in result["members"]] == ["m2", "m1"]

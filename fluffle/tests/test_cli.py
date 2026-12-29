@@ -717,7 +717,7 @@ def test_spawn_without_a_prompt_passes_none(tmp_path):
     assert sp.prompts == [None]
 
 
-ORPHAN_REFUSAL = "fluffle: orphans runs in a terminal or in the Big Bun session\n"
+ORPHAN_REFUSAL = "fluffle: orphans runs in a terminal (the Big Bun has its bigbun_orphans tool)\n"
 
 
 @pytest.fixture
@@ -882,7 +882,15 @@ def test_orphans_json_carries_member_prompts_and_actions(orphan_env, monkeypatch
 def test_orphans_with_none_skips_the_tagger(orphan_env):
     code, out, _, _ = run(["orphans"], OrphanFake(orphan_state()))
     assert (code, out) == (0, "no orphaned sessions\n")
-    assert [sids for sids in orphan_env if sids] == []
+    assert orphan_env == []
+
+
+def test_orphans_json_with_none_digests_nothing_and_says_model_off(orphan_env, monkeypatch):
+    digested = []
+    monkeypatch.setattr(orphans, "digest", lambda session, **kw: digested.append(session))
+    code, out, _, _ = run(["orphans", "--json"], OrphanFake(orphan_state()))
+    assert code == 0 and digested == [] and orphan_env == []
+    assert json.loads(out) == {"orphans": [], "members": [], "tags": {}, "proposals": [], "model": "off"}
 
 
 def test_orphans_tagger_failure_says_so(orphan_env):

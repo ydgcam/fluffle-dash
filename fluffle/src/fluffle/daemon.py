@@ -625,7 +625,8 @@ class Fluffled:
         return {"text": self._take(req["sid"])}
 
     def _removed(self) -> list[dict]:
-        return [{"fluffle_id": fid, "session_id": sid} for fid, sid in self.store.removed_pairs()]
+        # The away TTL's own removals don't count: a session resumed after it may go back to its old fluffle.
+        return [{"fluffle_id": fid, "session_id": sid} for fid, sid in self.store.removed_pairs(AWAY_TTL)]
 
     def _sessions_age(self) -> float | None:
         """Seconds since the last good `agents()` listing, or None before the first. A failed listing keeps the old

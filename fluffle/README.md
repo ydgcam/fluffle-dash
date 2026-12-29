@@ -111,11 +111,11 @@ Running sessions that are in no fluffle (other than the Big Bun) are listed in a
 | `Y` | accept all the rest |
 | `esc` | close |
 
-A key or click acts only on what was on screen when you made it; if a proposal changed since, check it and press again. A session removed from a fluffle is never proposed for that fluffle. A fluffled older than the switchboard can't say who was removed, so `U` and `fluffle orphans` refuse until you restart it.
+A key or click acts only on what was on screen when you made it; if a proposal changed since, check it and press again. A session removed from a fluffle is never proposed for that fluffle, unless it left only because it stayed away past the 24-hour away timeout. A fluffled older than the switchboard can't say who was removed, so `U` and `fluffle orphans` refuse until you restart it.
 
-For the topic call, each unassigned session's and member's name, directory, repo, branch, ticket keys, first prompts and recent tool calls go to Claude. Pasted text and common secret formats are stripped from prompts and tool calls first, which is not a guarantee. The call runs with no tools, MCP servers or settings, and saves no transcript. `FLUFFLE_ORPHANS_MODEL=off` turns it off, leaving the other tags.
+For the topic call, each unassigned session's and member's name, directory, repo, branch, ticket keys, the top-level repo directories it worked in, first prompts and recent tool calls go to Claude. Pasted text and common secret formats are stripped from prompts and tool calls first, which is not a guarantee. The call runs with no tools, MCP servers or settings, and saves no transcript. `FLUFFLE_ORPHANS_MODEL=off` turns it off, leaving the other tags. Asking the Big Bun is different: `bigbun_orphans` puts the same digests into the Big Bun's conversation, which Claude Code saves as its transcript.
 
-From a shell, `fluffle orphans` prints one line per unassigned session with its proposal. It needs a running fluffled, and works in a terminal or in the Big Bun session; other sessions are refused.
+From a terminal, `fluffle orphans` prints one line per unassigned session with its proposal. It needs a running fluffled. Claude sessions are refused; the Big Bun has no shell and uses its `bigbun_orphans` tool instead (below).
 
 ```sh
 fluffle orphans                     # proposals, refined by the topic call

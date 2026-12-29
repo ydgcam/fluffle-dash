@@ -6,10 +6,13 @@
   enter adds a session to a fluffle you pick, with a briefing.
 - `U` opens the auto-assign review: a proposed existing or new fluffle for each unassigned session, from weighted
   shared tags. `enter` accepts, `c` changes, `x` skips, `Y` accepts the rest and `esc` closes. It acts only on
-  proposals that were on screen at the keypress or click. A removed member is never proposed for that fluffle.
+  proposals that were on screen at the keypress or click. A removed member is never proposed for that fluffle,
+  unless the away timeout removed it. A new-fluffle row shows its top shared tags, as an existing-fluffle row does.
+  `U` refuses while fluffled is down, and `Y` stops at its first "not running" error.
 - The switchboard footer is now three rows.
-- `fluffle orphans [--json] [--no-model] [--score FILE]` does the same from a shell, in a terminal or in the Big Bun
-  session.
+- `fluffle orphans [--json] [--no-model] [--score FILE]` does the same from a terminal. Claude sessions are
+  refused; the Big Bun, which has no shell, uses its `bigbun_orphans` tool. With no unassigned sessions it digests
+  nothing and makes no topic call (`"model": "off"`).
 - Topic tags come from one sandboxed `claude -p` call (no tools, no MCP servers, no settings, no saved transcript).
   `FLUFFLE_ORPHANS_MODEL=off` turns it off.
 - The Big Bun has two new tools, `bigbun_orphans` and `bigbun_orphans_score`, and an "Unassigned sessions" section

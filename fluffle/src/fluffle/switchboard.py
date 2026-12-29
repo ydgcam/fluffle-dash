@@ -482,6 +482,7 @@ class Switchboard(App):
             self.notify(plain(str(e), 200), severity="error", markup=False)
             return None
         except client.NotRunning:
+            self._fluffled_down = True  # until the next poll reaches it
             self.notify("fluffled is not running", severity="error", markup=False)
             return None
         await self.poll()
@@ -586,6 +587,9 @@ class Switchboard(App):
         once; the tagging call refines them in the background unless the model is off."""
         if not self._main():
             return
+        if self._fluffled_down:
+            self.notify("fluffled is not running", severity="error", markup=False)
+            return
         view = orphans.view_from_state(self.state)
         if not view.complete:
             self.notify(OLDER_FLUFFLED, markup=False)
@@ -617,7 +621,8 @@ class Switchboard(App):
         def cached_branch(cwd: str) -> str | None:
             return self._branches.get(cwd, (None,))[0]  # never git: this runs on the UI loop
         self.push_screen(AutoAssign(proposals, view, digests, self._mutate_reply,
-                                    None if orphans.model_disabled() else refine, branch_of=cached_branch))
+                                    None if orphans.model_disabled() else refine, branch_of=cached_branch,
+                                    down=lambda: self._fluffled_down))
 
     def action_next_fluffle(self) -> None:
         if self._main() and self._fluffles():
