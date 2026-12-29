@@ -418,13 +418,23 @@ def topic_tags(digests: list[Digest], *, run=subprocess.run,
         return None
 
 
+def _orphan_ids(view: View) -> list[str]:
+    return list(dict.fromkeys(r["sessionId"] for r in orphan_sessions(view) if r.get("sessionId")))
+
+
+def merge_tags(base: dict[str, dict[str, float]], topical: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+    """Each sid's `base` tags with its `topical` ones; a tag in both keeps the heavier weight. Sids only in `topical`
+    are dropped."""
+    return {sid: _union([own, topical.get(sid, {})]) for sid, own in base.items()}
+
+
 def collect(view: View, *, model: bool, extra: dict[str, dict[str, float]] | None = None, run=subprocess.run,
             ) -> tuple[dict[str, Digest], dict[str, dict[str, float]], list[Proposal], str]:
     """The whole pipeline: digests and merged tags by sid (orphans and members), one proposal per orphan, and what
     the tagger did: "off", "done", "failed", or "supplied" when `extra` tags stand in for it. Blocks: call it off the
     UI loop."""
     rows = {r.get("sessionId"): r for r in view.sessions}
-    orphan_ids = list(dict.fromkeys(r["sessionId"] for r in orphan_sessions(view) if r.get("sessionId")))
+    orphan_ids = _orphan_ids(view)
     wanted = {sid: rows[sid] for sid in orphan_ids}
     for m in view.members:
         sid = m["session_id"]
@@ -439,8 +449,16 @@ def collect(view: View, *, model: bool, extra: dict[str, dict[str, float]] | Non
     elif model:
         found = topic_tags(list(digests.values()) if orphan_ids else [], run=run)  # no orphans: nothing to ask
         state, topical = ("failed", {}) if found is None else ("done", found)
-    tags = {sid: _union([structural_tags(d), topical.get(sid, {})]) for sid, d in digests.items()}
+    tags = merge_tags({sid: structural_tags(d) for sid, d in digests.items()}, topical)
     return digests, tags, score(tags, view, orphan_ids), state
+
+
+def rescore(view: View, digests: dict[str, Digest], tags: dict[str, dict[str, float]],
+            topical: dict[str, dict[str, float]]) -> tuple[dict[str, dict[str, float]], list[Proposal]]:
+    """`collect`'s tags (for the sids in `digests`) with `topical` tags folded in the same way, and the orphans scored
+    again on them. Lets a caller show structural proposals first and topical ones when the tagger returns. Pure."""
+    merged = merge_tags({sid: tags.get(sid, {}) for sid in digests}, topical)
+    return merged, score(merged, view, _orphan_ids(view))
 
 
 def run_orphans(view: View, *, model: bool, extra: dict[str, dict[str, float]] | None = None,
