@@ -451,6 +451,14 @@ async def test_state_op_shape(h):
     assert s["waiters"] == []
 
 
+async def test_state_carries_removed(h):
+    fluffle_id = await setup_fluffle(h)
+    assert (await ok(h, {"op": "state"}))["removed"] == []
+    await ok(h, {"op": "remove", "sid": "s1"})
+    state = await ok(h, {"op": "state"})
+    assert state["removed"] == [{"fluffle_id": fluffle_id, "session_id": "s1"}]
+
+
 async def test_unknown_op_and_bad_json(h):
     assert (await h.call({"op": "nope"}))["ok"] is False
     reader, writer = await asyncio.open_unix_connection(str(h.sock))
@@ -1890,13 +1898,29 @@ async def test_bigbun_overview_shape(h):
     h.store.mark_away("s2")
     r = await ok(h, {"op": "bigbun_overview", "sid": BIGBUN})
     assert r["fluffles"] == [{"id": cid, "name": "tooling", "members": [
-        {"name": "one", "status": "busy"}, {"name": "two", "status": "away"}]}]
+        {"name": "one", "status": "busy", "session_id": "s1", "cwd": "/x"},
+        {"name": "two", "status": "away", "session_id": "s2", "cwd": "/x"}]}]
     assert len(r["held"]) == 1
     held = r["held"][0]
     assert {k: held[k] for k in ("fluffle", "from", "to", "kind", "body")} == {
         "fluffle": "tooling", "from": "one", "to": "two", "kind": "request", "body": "run it"}
     assert isinstance(held["id"], int)
     assert r["delegate"] is False
+
+
+async def test_bigbun_overview_has_member_ids_sessions_and_removed(h):
+    cid = await setup_fluffle(h)
+    await with_bigbun(h)
+    await ok(h, {"op": "remove", "sid": "s2"})
+    h.rows.append({k: v for k, v in row("s4", "four").items() if k != "pid"})  # not running
+    await asyncio.sleep(0.2)
+    r = await ok(h, {"op": "bigbun_overview", "sid": BIGBUN})
+    assert r["fluffles"][0]["members"] == [{"name": "one", "status": "idle", "session_id": "s1", "cwd": "/x"}]
+    assert r["removed"] == [{"fluffle_id": cid, "session_id": "s2"}]
+    assert r["sessions"] == [x for x in h.rows if x.get("pid")]
+    assert "s4" not in {x["sessionId"] for x in r["sessions"]}
+    assert r["bigbun"] == BIGBUN
+    assert await h.call({"op": "bigbun_overview", "sid": "s1"}) == {"ok": False, "error": GATE}
 
 
 async def test_bigbun_log_by_name_and_id(h):

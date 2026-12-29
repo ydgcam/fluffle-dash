@@ -624,6 +624,9 @@ class Fluffled:
             self.modes[req["sid"]] = req["mode"]
         return {"text": self._take(req["sid"])}
 
+    def _removed(self) -> list[dict]:
+        return [{"fluffle_id": fid, "session_id": sid} for fid, sid in self.store.removed_pairs()]
+
     def op_state(self, req):
         fluffles = self.store.fluffles()
         return {
@@ -637,6 +640,7 @@ class Fluffled:
             "bigbun": self.store.bigbun(),
             "bigbun_past": self.store.bigbun_past(),
             "delegate": self.delegate,
+            "removed": self._removed(),
         }
 
     def op_roster(self, req):
@@ -660,7 +664,8 @@ class Fluffled:
         who = self._namer()
         return {
             "fluffles": [{"id": c.id, "name": c.name,
-                       "members": [{"name": m.name, "status": self._member_status(m, status)}
+                       "members": [{"name": m.name, "status": self._member_status(m, status),
+                                    "session_id": m.session_id, "cwd": m.cwd}
                                    for m in self.store.members(c.id)]}
                       for c in fluffles],
             "held": [{"id": m.id,
@@ -670,6 +675,9 @@ class Fluffled:
                       "kind": m.kind, "body": m.body}
                      for m in self.store.held()],
             "delegate": self.delegate,
+            "removed": self._removed(),
+            "sessions": [r for r in self.sessions if r.get("pid")],
+            "bigbun": self.store.bigbun(),
         }
 
     def op_bigbun_log(self, req):

@@ -596,3 +596,17 @@ def test_prune_drops_stale_no_fluffle_notices_except_the_big_buns(store):
     assert store.notice_recipients() == {"sB", "s2"}
     assert {m.id for m in store.pending_to("sB")} == {bun.id}
     assert {m.id for m in store.pending_to("s2")} == {fresh.id, in_fluffle.id}
+
+
+def test_removed_pairs_lists_removed_members_of_live_fluffles(store):
+    c = store.create_fluffle("c")
+    store.add_member(c.id, "s1", "one")
+    store.add_member(c.id, "s2", "two")
+    assert store.removed_pairs() == []
+    store.remove_member("s1")
+    store.add_member(c.id, "s1", "again")
+    store.remove_member("s1")  # removed twice: listed once
+    assert store.removed_pairs() == [(c.id, "s1")]
+    store.delete_fluffle(c.id)
+    assert store.removed_pairs() == []
+

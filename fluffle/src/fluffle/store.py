@@ -398,6 +398,13 @@ class Store:
         ).fetchall()
         return [Member(*r) for r in rows]
 
+    def removed_pairs(self) -> list[tuple[int, str]]:
+        """(fluffle id, session id) of every departed membership in a fluffle that has not been deleted."""
+        rows = self._db.execute(
+            "SELECT DISTINCT m.crew_id, m.session_id FROM members m JOIN crews c ON c.id=m.crew_id "
+            "WHERE m.left IS NOT NULL AND c.deleted IS NULL ORDER BY m.crew_id, m.session_id").fetchall()
+        return [(r[0], r[1]) for r in rows]
+
     def active_session_ids(self) -> set[str]:
         """Sessions in a fluffle and present (not away)."""
         rows = self._db.execute(
