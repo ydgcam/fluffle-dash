@@ -2,6 +2,7 @@
 (fluffle.orphans). Structural proposals show at once; open rows take the topical ones when the tagging call returns.
 Nothing is changed until the operator accepts a row."""
 import asyncio
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 
@@ -24,6 +25,31 @@ NAME_WIDTH = 24
 FLUFFLE_WIDTH = 30
 TAGS_WIDTH = 60
 HELP = "auto-assign   enter accept   c change   x skip   Y accept all   esc close"
+
+
+CLICKS_KEPT = 32
+
+
+class RowList(OptionList):
+    """The review's rows. A click is handled here at once: it moves the highlight and posts a selection, which the
+    screen handles only once any accept in flight is done. So each click is remembered with the time it was made."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.pending: deque[tuple[int, float]] = deque(maxlen=CLICKS_KEPT)  # (option, click time), one per selection
+        self._moves: deque[tuple[float, int | None]] = deque(maxlen=CLICKS_KEPT)  # (click time, highlight before it)
+
+    def _on_click(self, event: events.Click) -> None:
+        # Runs before OptionList's own click handler (Textual dispatches each class's), which highlights and selects.
+        option = event.style.meta.get("option")
+        if option is None or self._options[option].disabled:
+            return  # OptionList does nothing with it
+        self._moves.append((event.time, self.highlighted))
+        self.pending.append((option, event.time))
+
+    def highlighted_at(self, when: float) -> int | None:
+        """The highlighted option as it was at `when`, undoing clicks made after it."""
+        return next((before for t, before in self._moves if t > when), self.highlighted)
 
 
 @dataclass
@@ -62,7 +88,7 @@ class AutoAssign(ModalScreen):
 
     def compose(self) -> ComposeResult:
         yield Label(HELP)
-        yield OptionList(*self._options(), id="rows")
+        yield RowList(*self._options(), id="rows")
         yield Static(id="status", markup=False)
 
     def on_mount(self) -> None:
@@ -186,8 +212,8 @@ class AutoAssign(ModalScreen):
 
     async def _accept(self, i: int, p: Proposal, failed: set[str] | None = None) -> bool:
         """Act on `p`, what open row `i` showed when the operator pressed the key (the caller checks): invite it,
-        making its new fluffle first if need be. False leaves the row open. A name in `failed` is a new fluffle that couldn't be made in this
-        pass: its rows are left alone. Call it holding the lock."""
+        making its new fluffle first if need be. False leaves the row open. A name in `failed` is a new fluffle that
+        couldn't be made in this pass: its rows are left alone. Call it holding the lock."""
         row = self._rows[i]
         if row.state != OPEN or p.kind == "none":
             return False
@@ -214,14 +240,23 @@ class AutoAssign(ModalScreen):
         ev.prevent_default()
         if ev.key == "Y":
             await self._accept_all(ev.time)
-        elif (i := self._current()) is not None:
+            return
+        rows = self.query_one("#rows", RowList)
+        i = rows.highlighted_at(ev.time)  # the row enter was pressed on, even if a later click has moved the highlight
+        if i is not None and i < len(self._rows):
             await self._accept_row(i, ev.time)
 
     async def on_option_list_option_selected(self, ev: OptionList.OptionSelected) -> None:
-        ev.stop()  # a click; enter is handled in on_key
-        i = int(ev.option_id)
-        if i < len(self._rows):
-            await self._accept_row(i, ev.time)
+        # Only a click gets here (enter is handled in on_key). Its time is the click's own, recorded by RowList; a
+        # selection with no matching click is refused, so the check fails closed.
+        ev.stop()
+        rows = self.query_one("#rows", RowList)
+        clicked = rows.pending.popleft() if rows.pending else None
+        i = ev.option_index
+        if clicked is None or clicked[0] != i or i >= len(self._rows):
+            self.notify("proposal updated: check it and press again", markup=False)
+            return
+        await self._accept_row(i, clicked[1])
 
     async def _accept_row(self, i: int, pressed: float) -> None:
         async with self._lock:
@@ -243,7 +278,7 @@ class AutoAssign(ModalScreen):
         async with self._lock:
             open_rows = [(i, r) for i, r in enumerate(self._rows) if r.state == OPEN]
             shown = [(i, r.proposal) for i, r in open_rows if r.shown_at <= pressed and r.proposal.kind != "none"]
-            if any(r.shown_at > pressed for _, r in open_rows):
+            if any(r.shown_at > pressed and r.proposal.kind != "none" for _, r in open_rows):
                 self.notify("some proposals updated: check them and press Y again", markup=False)
             failed: set[str] = set()
             for i, p in shown:
