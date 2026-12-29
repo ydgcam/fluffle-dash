@@ -74,7 +74,7 @@ def repo_root(cwd: str) -> str | None:
     try:
         out = subprocess.run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                              capture_output=True, text=True, timeout=naming.GIT_TIMEOUT, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):  # ValueError: a NUL in cwd, or undecodable output
         return None
     common = out.stdout.strip()
     return common.removesuffix("/.git") if out.returncode == 0 and common else None
@@ -86,11 +86,26 @@ def _checkout_of(path: Path, repo: Path) -> Path | None:
         if folder == repo:
             return folder
         link = folder / ".git"  # in a worktree, a file: "gitdir: <repo>/.git/worktrees/<name>"
-        if link.is_file():
-            gitdir = link.read_text(errors="replace").removeprefix("gitdir:").strip()
-            if Path(os.path.realpath(folder / gitdir)).parent == repo / ".git" / "worktrees":
-                return folder
+        try:
+            if link.is_file():
+                gitdir = link.read_text(errors="replace").removeprefix("gitdir:").strip()
+                if Path(os.path.realpath(folder / gitdir)).parent == repo / ".git" / "worktrees":
+                    return folder
+        except (OSError, ValueError):
+            continue  # can't tell what this is: keep looking further up
     return None
+
+
+def _top_dir(path: Path, repo: Path) -> str | None:
+    """The top-level directory of a checkout of `repo` that `path` falls in, or None. `.claude` never counts: it
+    holds Claude Code's own files, and the worktrees under it that are gone can't be told apart from it."""
+    checkout = _checkout_of(path, repo)
+    if checkout is None:
+        return None
+    parts = path.relative_to(checkout).parts
+    if not parts or parts[0] == ".claude":
+        return None
+    return parts[0] if len(parts) > 1 or path.is_dir() else None  # a file at the root is in no directory
 
 
 def _top_dirs(paths: tuple[str, ...], root: str) -> tuple[str, ...]:
@@ -98,13 +113,12 @@ def _top_dirs(paths: tuple[str, ...], root: str) -> tuple[str, ...]:
     repo = Path(os.path.realpath(root))
     dirs: Counter[str] = Counter()
     for raw in paths:
-        path = Path(os.path.realpath(raw))
-        checkout = _checkout_of(path, repo)
-        if checkout is None:
+        try:
+            name = _top_dir(Path(os.path.realpath(raw)), repo)
+        except (OSError, ValueError):  # one odd path (a NUL byte, say) loses only itself
             continue
-        parts = path.relative_to(checkout).parts
-        if len(parts) > 1 or (parts and path.is_dir()):  # a file at the root is in no directory
-            dirs[parts[0]] += 1
+        if name:
+            dirs[name] += 1
     return tuple(name for name, _ in dirs.most_common(PATH_DIRS_MAX))
 
 
@@ -129,7 +143,7 @@ def digest(session: dict, *, git_root: Callable[[str], str | None] = repo_root,
         actions = _safe(lambda: tuple(compat.recent_actions(transcript)), ())
         if root:
             paths = _safe(lambda: _top_dirs(compat.work_trail(transcript).paths, root), ())
-    tickets = dict.fromkeys(t for text in (head or "", name, *prompts) for t in TICKET_RE.findall(text))
+    tickets = dict.fromkeys(t for text in (head or "", name, *prompts, *paths) for t in TICKET_RE.findall(text))
     return Digest(sid=sid, name=name, cwd=cwd, status=str(session.get("activity") or session.get("status") or ""),
                   repo=os.path.basename(root) if root else None, branch=head, prompts=prompts, actions=actions,
                   paths=paths, tickets=tuple(tickets))
