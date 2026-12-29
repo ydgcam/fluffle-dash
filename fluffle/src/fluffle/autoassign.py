@@ -28,28 +28,52 @@ HELP = "auto-assign   enter accept   c change   x skip   Y accept all   esc clos
 
 
 CLICKS_KEPT = 32
+NAV_KEYS = {"up": "cursor_up", "down": "cursor_down", "home": "first", "end": "last", "pageup": "page_up",
+            "pagedown": "page_down"}
 
 
 class RowList(OptionList):
-    """The review's rows. A click is handled here at once: it moves the highlight and posts a selection, which the
-    screen handles only once any accept in flight is done. So each click is remembered with the time it was made."""
+    """The review's rows. Keys and clicks reach this list in the order they were made, but the screen handles enter
+    and selections only once any accept in flight is done. So moves are made here, in order, and stamped: an enter
+    pressed before the highlight last moved is refused. Each click is remembered with the time it was made."""
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
         self.pending: deque[tuple[int, float]] = deque(maxlen=CLICKS_KEPT)  # (option, click time), one per selection
-        self._moves: deque[tuple[float, int | None]] = deque(maxlen=CLICKS_KEPT)  # (click time, highlight before it)
+        self.moved_at = 0.0  # when the highlight last moved to another row
+        self._at: int | None = None  # the row highlighted after that move
+        self._key_time: float | None = None  # the time of the key making the current move
+        super().__init__(*args, **kwargs)  # sets the first highlight, which is not a move
+
+    def _on_key(self, event: events.Key) -> None:
+        # Navigation is done here, in key order. As a binding it would run in the app, after the screen has already
+        # handled an enter pressed later.
+        action = NAV_KEYS.get(event.key)
+        if action is None:
+            return  # enter and the review's keys go on to the screen
+        event.stop()
+        event.prevent_default()
+        self._key_time = event.time
+        try:
+            getattr(self, f"action_{action}")()
+        finally:
+            self._key_time = None
 
     def _on_click(self, event: events.Click) -> None:
         # Runs before OptionList's own click handler (Textual dispatches each class's), which highlights and selects.
         option = event.style.meta.get("option")
         if option is None or self._options[option].disabled:
             return  # OptionList does nothing with it
-        self._moves.append((event.time, self.highlighted))
         self.pending.append((option, event.time))
 
-    def highlighted_at(self, when: float) -> int | None:
-        """The highlighted option as it was at `when`, undoing clicks made after it."""
-        return next((before for t, before in self._moves if t > when), self.highlighted)
+    def watch_highlighted(self, highlighted: int | None) -> None:
+        super().watch_highlighted(highlighted)
+        if highlighted is None or highlighted == self._at:
+            return  # cleared for a redraw, or put back where it was
+        first, self._at = self._at is None, highlighted
+        if not first:
+            # A key's move dates from the key: it is made in order, before any later enter is handled. Any other move
+            # (a click, or the review advancing) dates from now.
+            self.moved_at = max(self.moved_at, self._key_time if self._key_time is not None else get_time())
 
 
 @dataclass
@@ -72,8 +96,8 @@ class AutoAssign(ModalScreen):
     AutoAssign > Label, AutoAssign > Static, AutoAssign > OptionList { width: 90%; }
     AutoAssign > OptionList { height: auto; max-height: 70%; }
     """
-    BINDINGS = [("escape", "dismiss(None)", "close"), ("c", "change", "change"), ("x", "skip", "skip")]
-    # enter and Y are handled in on_key, which has the key's press time.
+    BINDINGS = [("escape", "dismiss(None)", "close")]
+    # enter, Y, c and x are handled in on_key: in the order they were pressed, and with each key's press time.
 
     def __init__(self, proposals: list[Proposal], view: View, digests: dict[str, Digest],
                  mutate: Callable[[dict], Awaitable[dict | None]],
@@ -149,13 +173,16 @@ class AutoAssign(ModalScreen):
         return i if i is not None and i < len(self._rows) else None
 
     def _advance(self, i: int) -> None:
-        """Move the highlight to the next open row after `i`, if there is one."""
+        """Move the highlight to the next open row after `i`, if there is one. This counts as a move even when the
+        highlight is already there, so an enter pressed before the review moved on is refused."""
         nxt = next((j for j in range(i + 1, len(self._rows)) if self._rows[j].state == OPEN), None)
         try:
-            if nxt is not None:
-                self.query_one("#rows", OptionList).highlighted = nxt
+            rows = self.query_one("#rows", RowList)
         except NoMatches:
-            pass  # closed meanwhile
+            return  # closed meanwhile
+        if nxt is not None:
+            rows.highlighted = nxt
+        rows.moved_at = max(rows.moved_at, get_time())
 
     # ---- refinement
 
@@ -234,17 +261,27 @@ class AutoAssign(ModalScreen):
     # on proposals already on screen when its key was pressed: the key event's own time, not when it is handled.
 
     async def on_key(self, ev: events.Key) -> None:
-        if ev.key not in ("enter", "Y"):
+        if ev.key not in ("enter", "Y", "c", "x"):
             return
         ev.stop()
         ev.prevent_default()
-        if ev.key == "Y":
+        if ev.key == "c":
+            self.action_change()
+        elif ev.key == "x":
+            self.action_skip()
+        elif ev.key == "Y":
             await self._accept_all(ev.time)
-            return
+        else:
+            await self._accept_highlighted(ev.time)
+
+    async def _accept_highlighted(self, pressed: float) -> None:
         rows = self.query_one("#rows", RowList)
-        i = rows.highlighted_at(ev.time)  # the row enter was pressed on, even if a later click has moved the highlight
+        if rows.moved_at > pressed:  # the highlight moved after enter was pressed: it may not be on that row now
+            self.notify("proposal updated: check it and press again", markup=False)
+            return
+        i = rows.highlighted
         if i is not None and i < len(self._rows):
-            await self._accept_row(i, ev.time)
+            await self._accept_row(i, pressed)
 
     async def on_option_list_option_selected(self, ev: OptionList.OptionSelected) -> None:
         # Only a click gets here (enter is handled in on_key). Its time is the click's own, recorded by RowList; a

@@ -520,14 +520,151 @@ async def test_refine_landing_mid_Y_does_not_change_what_Y_sends():
                           invite(11, "o2", "tools"), invite(11, "o3", "tools-2")]
 
 
+def _send_key(host, key):
+    """Press `key` right now, as the driver would: the Key is made at this moment and queued."""
+    from textual import events
+
+    ev = events.Key(key, key if len(key) == 1 else None)
+    ev.set_sender(host)
+    host._driver.send_message(ev)
+
+
+def _input_mid_accept(*inputs, proposals=None):
+    """A modal whose first op, while it is in flight, gets `inputs`: key names, or ("click", row) for a click made
+    then. Each is given a few turns of the loop to be taken in before the next one is made."""
+
+    class Slow(Mutate):
+        async def __call__(self, op):
+            if not self.ops:
+                for what in inputs:
+                    if isinstance(what, tuple):
+                        _click_now(modal, what[1])
+                    else:
+                        _send_key(host, what)
+                    for _ in range(5):
+                        await asyncio.sleep(0)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return await super().__call__(op)
+
+    mutate = Slow()
+    modal = _modal(mutate, proposals=proposals)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    host = Host(modal)
+    return mutate, modal, host, said
+
+
+async def _run_mid_accept(host, modal):
+    """Press enter on alpha and let everything settle; return the rows and the highlighted index."""
+    async with host.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        for _ in range(10):
+            await pilot.pause()
+        return rows_of(modal), modal.query_one("#rows").highlighted
+
+
 async def test_enter_twice_on_one_row_invites_once():
+    props = _proposals()
+    props[1] = orphans.Proposal("o2", "existing", 2, None, ("o2",), ("topic:mail",), 5.0)
+    mutate, modal, host, said = _input_mid_accept("enter", proposals=props[:2])
+    rows, _ = await _run_mid_accept(host, modal)
+    assert mutate.ops == [invite(1, "o1", "app")]  # not beta, where the review moved on to
+    assert said == ["proposal updated: check it and press again"]
+    assert rows[1].startswith("  beta")
+
+
+async def test_enter_double_tapped_mid_accept_does_not_accept_the_next_row():
+    mutate, modal, host, said = _input_mid_accept("enter")  # the second tap, while the highlight is still on alpha
+    await _run_mid_accept(host, modal)
+    assert mutate.ops == [invite(1, "o1", "app")]  # no new_fluffle "tools", no invite for beta
+    assert said == ["proposal updated: check it and press again"]
+
+
+async def test_an_arrow_pressed_mid_accept_then_enter_is_refused():
+    mutate, modal, host, said = _input_mid_accept("down", "enter")
+    _, highlighted = await _run_mid_accept(host, modal)
+    assert mutate.ops == [invite(1, "o1", "app")]
+    assert said == ["proposal updated: check it and press again"]
+    assert highlighted == 1
+
+
+async def test_down_enter_click_mid_accept_sends_only_what_was_clicked():
+    mutate, modal, host, said = _input_mid_accept("down", "enter", ("click", 2))
+    rows, _ = await _run_mid_accept(host, modal)
+    # The enter is refused: the click moved the highlight after it. The click accepts gamma, the row it was made on.
+    assert mutate.ops == [invite(1, "o1", "app"), {"op": "new_fluffle", "name": "tools"}, invite(11, "o3", "tools-2")]
+    assert said == ["proposal updated: check it and press again"]
+    assert rows[1].startswith("  beta")
+
+
+async def test_down_then_enter_pressed_together_accepts_the_row_moved_to():
     mutate = Mutate()
-    modal = _modal(mutate, proposals=_proposals()[:1])
+    modal = _modal(mutate)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    host = Host(modal)
+    async with host.run_test() as pilot:
+        await pilot.pause()
+        _send_key(host, "down")  # both made before either is handled
+        _send_key(host, "enter")
+        for _ in range(10):
+            await pilot.pause()
+    assert mutate.ops == [{"op": "new_fluffle", "name": "tools"}, invite(11, "o2", "tools")]
+    assert said == []
+
+
+async def test_x_then_enter_pressed_together_never_accepts_the_skipped_row():
+    mutate = Mutate()
+    modal = _modal(mutate)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    host = Host(modal)
+    async with host.run_test() as pilot:
+        await pilot.pause()
+        _send_key(host, "x")
+        _send_key(host, "enter")
+        for _ in range(10):
+            await pilot.pause()
+        rows = rows_of(modal)
+    assert rows[0].startswith("– alpha")
+    assert all(op.get("sid") != "o1" for op in mutate.ops), mutate.ops
+    assert rows[2].startswith("  gamma")  # x skipped alpha only
+
+
+async def test_navigate_then_pause_then_enter_accepts():
+    mutate = Mutate()
+    modal = _modal(mutate)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
     async with Host(modal).run_test() as pilot:
         await pilot.pause()
-        await pilot.press("enter", "enter")
+        await pilot.press("down", "down", "up", "end", "home", "pagedown", "pageup", "down", "down")
         await pilot.pause()
+        await pilot.press("enter")  # gamma
+        await pilot.pause()
+        await pilot.click("#rows", offset=(5, 1))  # alpha
+        await pilot.pause()
+        await pilot.press("enter")  # the review moved on to beta
+        await pilot.pause()
+    assert mutate.ops == [{"op": "new_fluffle", "name": "tools"}, invite(11, "o3", "tools-2"), invite(1, "o1", "app"),
+                          invite(11, "o2", "tools")]
+    assert said == []
+
+
+async def test_one_enter_right_after_opening_accepts_the_first_row():
+    mutate = Mutate()
+    modal = _modal(mutate)
+    said = []
+    modal.notify = lambda message, **kw: said.append(message)
+    host = Host(modal)
+    async with host.run_test() as pilot:
+        _send_key(host, "enter")
+        for _ in range(5):
+            await pilot.pause()
     assert mutate.ops == [invite(1, "o1", "app")]
+    assert said == []
 
 
 async def test_concurrent_accepts_of_one_row_send_one_op_and_one_new_fluffle_per_group():
@@ -762,7 +899,8 @@ async def test_a_click_mid_accept_does_not_retarget_an_enter_pressed_before_it()
         for _ in range(10):
             await pilot.pause()
     assert mutate.ops == [invite(1, "o1", "app")]
-    assert said == ["no match: c to choose a fluffle"]  # from the click on gamma only, not from a retargeted enter
+    # The enter is refused, since the click moved the highlight after it; the click on gamma gets its own notice.
+    assert said == ["proposal updated: check it and press again", "no match: c to choose a fluffle"]
 
 
 async def test_Y_notice_ignores_rows_that_changed_to_no_match():
