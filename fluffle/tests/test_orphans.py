@@ -2,6 +2,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from fluffle import orphans
 
 FIX = Path(__file__).parent / "fixtures" / "compat"
@@ -147,3 +149,64 @@ def test_repo_root_is_none_outside_a_repo(tmp_path, monkeypatch):
     assert orphans.repo_root(str(tmp_path)) is None
     assert orphans.repo_root(str(tmp_path / "gone")) is None
     assert orphans.repo_root("") is None
+
+
+def test_path_tags_skip_dot_claude_including_removed_worktrees(tmp_path):
+    env = _transcript(tmp_path, _reads("/work/app/.claude/worktrees/gone/src/a.py", "/work/app/.claude/docs/d.md",
+                                       "/work/app/src/b.py"))
+    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
+    assert d.paths == ("src",)
+
+
+def test_one_bad_path_keeps_the_good_ones(tmp_path, monkeypatch):
+    repo = tmp_path.resolve() / "app"
+    locked = repo / "locked" / ".git"
+    locked.parent.mkdir(parents=True)
+    locked.write_text("gitdir: elsewhere\n")
+    real_read = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == locked:
+            raise PermissionError(str(self))
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    env = _transcript(tmp_path, _reads(repo / "src" / "a.py", f"{repo}/bad\0dir/x.py", repo / "locked" / "b.py",
+                                       repo / "tests" / "c.py"))
+    d = orphans.digest(_row(SID), git_root=lambda cwd: str(repo), branch=lambda cwd: None, env=env)
+    assert sorted(d.paths) == ["locked", "src", "tests"]
+
+
+@pytest.mark.parametrize("error", [ValueError("embedded null byte"),
+                                   UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")])
+def test_repo_root_is_none_when_git_output_or_cwd_is_unusable(monkeypatch, error):
+    def run(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(orphans.subprocess, "run", run)
+    assert orphans.repo_root("/work/app") is None
+
+
+def test_repo_root_is_none_for_a_nul_cwd():
+    assert orphans.repo_root("/work/\0app") is None
+
+
+def test_tickets_come_from_paths_too_in_first_seen_order(tmp_path):
+    prompt = json.dumps({"type": "user", "message": {"content": "Carry ABC-2 over from ABC-1"}}) + "\n"
+    env = _transcript(tmp_path, prompt + _reads("/work/app/ABC-3-notes/a.md", "/work/app/ABC-1/b.md"))
+    d = orphans.digest(_row(SID, name="ABC-1"), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
+    assert d.tickets == ("ABC-1", "ABC-2", "ABC-3")
+
+
+def test_digest_survives_a_garbled_transcript(tmp_path):
+    good = json.dumps({"type": "user", "message": {"content": "Fix the cart"}}) + "\n"
+    env = _transcript(tmp_path, "not json\n[1]\n" + good + _reads("/work/app/src/a.py") + '{"type": "assi')
+    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
+    assert d.prompts == ("Fix the cart",)
+    assert d.actions == ("Read /work/app/src/a.py",)
+    assert d.paths == ("src",)
+
+    path = Path(env["CLAUDE_CONFIG_DIR"]) / "projects" / "-work-app" / f"{SID}.jsonl"
+    path.write_bytes(b"\xff\xfe\nnot json\n{\"type\": \"us")
+    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
+    assert d.prompts == d.actions == d.paths == ()
