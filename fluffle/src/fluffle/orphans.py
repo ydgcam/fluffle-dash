@@ -12,6 +12,9 @@ from fluffle import compat, naming
 
 STRUCTURAL_WEIGHTS = {"repo": 3.0, "ticket": 3.0, "branch": 2.0, "dir": 1.0, "path": 1.0}
 TICKET_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+# Standards, algorithms and the like that are written like ticket keys (UTF-8, RFC-2119).
+NOT_TICKET_PREFIXES = frozenset({"UTF", "ISO", "SHA", "RFC", "PEP", "GPT", "CVE", "TLS", "SSL", "HTTP", "MD", "AES",
+                                 "RSA", "IPV", "UTC", "GMT", "ES", "ECMA", "IEEE", "PR"})
 PATH_DIRS_MAX = 8
 
 
@@ -122,6 +125,10 @@ def _top_dirs(paths: tuple[str, ...], root: str) -> tuple[str, ...]:
     return tuple(name for name, _ in dirs.most_common(PATH_DIRS_MAX))
 
 
+def _ticket_keys(text: str) -> list[str]:
+    return [k for k in TICKET_RE.findall(text) if k.split("-")[0] not in NOT_TICKET_PREFIXES]
+
+
 def _safe(read: Callable, default):
     """`read()`, or `default` on any failure: a digest loses a field rather than raising."""
     try:
@@ -144,7 +151,7 @@ def digest(session: dict, *, git_root: Callable[[str], str | None] = repo_root,
         touched = _safe(lambda: compat.work_trail(transcript).paths, ())
         if root:
             paths = _safe(lambda: _top_dirs(touched, root), ())
-    tickets = dict.fromkeys(t for text in (head or "", name, *prompts, *touched) for t in TICKET_RE.findall(text))
+    tickets = dict.fromkeys(t for text in (head or "", name, *prompts, *touched) for t in _ticket_keys(text))
     return Digest(sid=sid, name=name, cwd=cwd, status=str(session.get("activity") or session.get("status") or ""),
                   repo=os.path.basename(root) if root else None, branch=head, prompts=prompts, actions=actions,
                   paths=paths, tickets=tuple(tickets))
