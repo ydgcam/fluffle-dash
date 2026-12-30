@@ -396,8 +396,8 @@ def sessions_body(view: SessionsView | None, error: str | None, width: int, now:
     without a derived state shows its listed activity instead. `selected` (a session id) is reversed. `tickets` maps
     session id to ticket key; the ticket column shows only when some listed session has a key, and the time-in-state
     column only when some session has a state. When the cwd would get too narrow the ticket column is dropped first,
-    then the time in state, then the state shrinks and after it the fluffle label, so that the age still fits. A session id in `linked` has its state glyph replaced by LINK_MARK (the state column still
-    says it).
+    then the time in state, then the state shrinks and after it the fluffle label, so that the age still fits. A session
+    id in `linked` has its state glyph replaced by LINK_MARK (the state column still says it).
 
     Under the fluffle note (if any) and above the rows sits the column header; sessions_row_line mirrors this layout.
     """

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.0 (2026-12-30)
+
+- The tmux window option `@claude_state` now takes `held`, `waiting`, `shell`, `working`, or is unset when the
+  session is idle. `waiting` used to mean any stopped turn; it now means the turn's closing text reads like a
+  question, and `held` means the session is certainly stopped on you. Every session inside tmux is marked, not only
+  fluffle members, so a non-member's Stop there now starts Python once per turn.
+- Fixed: the Notification and SessionEnd hooks did nothing. `bin/fluffle-hook` exited before reaching them, so
+  neither the tmux mark on a notification nor the clear at session end ever ran.
+- Every input-needing notification (permission prompt, MCP elicitation, an agent asking for input) records the
+  session as held in `~/.local/state/fluffle/held`, without starting Python.
+- `fluffle setup` adds a `PreToolUse` hook matched to `Bash` (`fluffle-hook shell`). Rerun it on each machine after
+  upgrading; it adds only what's missing.
+- New `fluffle.state` (`derive_state`, `looks_like_question`) and `compat.read_tail()`, `breadcrumbs()` and
+  `read_held()`, which glance's session states are built on.
+- New `fluffle.worksite`: one resolver for the checkout a session works in now, from its own and its subagents'
+  edits, commits and test runs, else the ticket it was started for. The orphan digests take repo, branch, directory
+  and ticket from it instead of the launch directory, and no longer read ticket keys out of touched paths. The
+  switchboard refreshes each session's branch from it every 5 seconds.
+- The courier's wake line no longer makes a session end its turn with the mail already shown: it says to act on the
+  mail if it is there, and the mail delivered in a wake turn says it is the mail the wake referred to.
+- The courier's guard now runs inline from fluffled, so a moved or reinstalled fluffle can't leave every courier
+  send blocked, and it fails closed. A failed courier run says why.
+- Restart fluffled and your Claude Code sessions after upgrading. glance 0.2.x needs a fluffle below 0.3, so upgrade
+  glance to 0.3.0 too.
+
 ## 0.2.0 (2026-12-29)
 
 - The switchboard lists running sessions that are in no fluffle in an "unassigned (N)" pane. `u` focuses it, and
