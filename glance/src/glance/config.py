@@ -72,7 +72,8 @@ class NeedsConfig:
 
     sessions: bool = True
     fluffle: bool = True
-    prs: bool = True
+    prs: bool = True  # the operator's own PRs
+    reviews: bool = True  # PRs the operator reviews
     bell: bool = False
 
 

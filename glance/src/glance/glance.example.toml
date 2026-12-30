@@ -24,9 +24,10 @@ prune_hint_gb = 5    # show "prune?" when reclaimable >= this many GiB; 0 = when
 
 [needs]
 # The key bar's "● N need you · !" badge; `!` lists what's waiting.
-sessions = true  # Claude sessions waiting at a prompt (inside tmux; needs fluffle's hooks from `fluffle setup`)
+sessions = true  # Claude sessions held on you (permission prompts need fluffle's hooks from `fluffle setup`)
 fluffle = true   # fluffle requests held for your approval
-prs = true       # your PRs with changes requested or updated since you last opened or peeked them
+prs = true       # your PRs: others' comments, tasks, approvals or change requests since you last opened or peeked them
+reviews = true   # PRs you review: the same, plus new pushes
 bell = false     # ring the terminal bell when the count goes up
 
 [jira]

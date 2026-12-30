@@ -4610,28 +4610,41 @@ async def test_reviews_o_without_a_browser_uses_the_system_opener(monkeypatch):
 
 # ---- the "needs you" badge
 
+from fluffle.state import HELD, IDLE, SessionState  # noqa: E402
 from glance import needs as needs_module  # noqa: E402
 from glance.config import NeedsConfig  # noqa: E402
 from glance.containermodals import NeedsPicker  # noqa: E402
 
-NEEDS_WAITING = needs_module.Raw((needs_module.Window("@5", "main", "5", "hoppy", (500,)),), {}, None)
+HELD_ROW = SessionRow(Session("sess-h", "hoppy", "interactive", "idle", "/tmp/h", None, 210,
+                              state=SessionState(HELD, "(held) question", None)), "—")
+NEEDS_PANES = "@0\t100\n@5\t500\n"
+NEEDS_PS = "100 1\n500 1\n210 500\n"
 
 
-def needs_app(tmp_path, raw: needs_module.Raw, *, items=None, bell=False):
+def needs_app(tmp_path, raw: needs_module.Raw, *, items=None, bell=False, rows=()):
     calls = Counter()
     cfg = dataclasses.replace(config6(), needs=NeedsConfig(bell=bell))
     srcs = sources6(calls, reviews=FakeReviews(calls, items) if items is not None else None)
-    state = {"raw": raw}
+    state = {"raw": raw, "rows": list(rows)}
 
     async def fetch_needs():
         calls["needs"] += 1
         return state["raw"]
 
+    async def fetch_sessions() -> SessionsView:
+        calls["sessions"] += 1
+        return SessionsView(list(state["rows"]), None)
+
     srcs.needs = fetch_needs
+    srcs.sessions = fetch_sessions
     tmux = []
 
     async def runner(argv, timeout, **kw):
         tmux.append(list(argv))
+        if argv[:2] == ["tmux", "list-panes"]:
+            return Completed(0, NEEDS_PANES, "")
+        if argv[:1] == ["ps"]:
+            return Completed(0, NEEDS_PS, "")
         return Completed(0, "", "")
 
     srcs.sessionops = runner
@@ -4642,37 +4655,70 @@ def needs_app(tmp_path, raw: needs_module.Raw, *, items=None, bell=False):
     return app, state, tmux, notes
 
 
-async def test_needs_badge_in_the_key_bar_and_bang_switches_to_the_window(tmp_path, monkeypatch):
+async def test_needs_enter_on_session_switches_to_its_window(tmp_path, monkeypatch):
     monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0")
-    app, state, tmux, notes = needs_app(tmp_path, NEEDS_WAITING)
+    app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw(None), rows=[HELD_ROW])
     async with app.run_test(size=(200, 40)) as pilot:
         await settle(pilot, lambda: keybar(app).endswith("● 1 needs you · !"))
         await pilot.press("exclamation_mark")
         await settle(pilot, lambda: isinstance(app.screen, NeedsPicker))
         await pilot.press("enter")
-        await settle(pilot, lambda: tmux)
-        assert tmux == [["tmux", "switch-client", "-t", "@5"]]
-        state["raw"] = needs_module.Raw((), {}, None)
-        app._wake("needs", force=True)
+        await settle(pilot, lambda: tmux and tmux[-1][1] == "switch-client")
+        assert [a[:2] for a in tmux] == [["tmux", "list-panes"], ["ps", "-A"], ["tmux", "switch-client"]]
+        assert tmux[-1] == ["tmux", "switch-client", "-t", "@5"]
+        state["rows"] = [dataclasses.replace(HELD_ROW, session=dataclasses.replace(
+            HELD_ROW.session, state=SessionState(IDLE, "idle", None)))]
+        app._wake("sessions", force=True)
         await settle(pilot, lambda: "need" not in keybar(app))
         await pilot.press("exclamation_mark")
         await pilot.pause()
         assert notes[-1] == "nothing needs you"
 
 
+async def test_needs_enter_outside_tmux_notifies(tmp_path, monkeypatch):
+    monkeypatch.delenv("TMUX", raising=False)
+    app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw(None), rows=[HELD_ROW])
+    async with app.run_test(size=(200, 40)) as pilot:
+        await settle(pilot, lambda: "● 1 needs you" in keybar(app))
+        await pilot.press("exclamation_mark")
+        await settle(pilot, lambda: isinstance(app.screen, NeedsPicker))
+        await pilot.press("enter")
+        await settle(pilot, lambda: notes)
+        assert notes[-1] == "not inside tmux: can't switch windows" and tmux == []
+
+
+async def test_needs_enter_on_session_without_a_window_notifies(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0")
+    stray = dataclasses.replace(HELD_ROW, session=dataclasses.replace(HELD_ROW.session, pid=999))
+    app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw(None), rows=[stray])
+    async with app.run_test(size=(200, 40)) as pilot:
+        await settle(pilot, lambda: "● 1 needs you" in keybar(app))
+        app._go_to_need(app._needs[0])
+        await settle(pilot, lambda: notes)
+        assert notes[-1] == "can't find that session's tmux window"
+        assert not any(a[1] == "switch-client" for a in tmux)
+        notes.clear()
+        state["rows"] = []
+        app._wake("sessions", force=True)
+        await settle(pilot, lambda: "need" not in keybar(app))
+        app._go_to_need(needs_module.Need("session", "hoppy: (held) question", "sess-h"))
+        await settle(pilot, lambda: notes)
+        assert notes[-1] == "can't find that session's tmux window"
+
+
 async def test_needs_held_requests_counted_and_bell_rings_only_on_a_rise(tmp_path):
-    app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw((), {}, 1), bell=True)
+    app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw(1), bell=True)
     rings = []
     app.bell = lambda: rings.append(1)
     async with app.run_test(size=(200, 40)) as pilot:
         await settle(pilot, lambda: "● 1 needs you" in keybar(app))
         assert rings == []  # already there at startup
-        state["raw"] = needs_module.Raw((), {}, 3)
+        state["raw"] = needs_module.Raw(3)
         app._wake("needs", force=True)
         await settle(pilot, lambda: app._needs and app._needs[0].label == "3 fluffle requests held for you")
         assert "● 1 needs you" in keybar(app) and rings == []  # still one need: the held count is one line
-        state["raw"] = dataclasses.replace(NEEDS_WAITING, held=2)
-        app._wake("needs", force=True)
+        state["rows"] = [HELD_ROW]
+        app._wake("sessions", force=True)
         await settle(pilot, lambda: "● 2 need you" in keybar(app))
         assert rings == [1]
 
@@ -4689,7 +4735,7 @@ async def test_needs_pr_news_seeded_saved_and_cleared_when_opened(tmp_path, monk
     monkeypatch.setattr(app_module.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "xdg-open" else None)
     mine = ReviewItem("mine", "repo-a", 7, "My change", f"{PR}7", UPDATED, changes_requested=True, authored=True)
     quiet = ReviewItem("mine", "repo-a", 8, "Quiet one", f"{PR}8", UPDATED, authored=True)
-    app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw((), {}, None), items=[mine, quiet])
+    app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw(None), items=[mine, quiet])
     async with app.run_test(size=(200, 40)) as pilot:
         await settle(pilot, lambda: "● 1 needs you" in keybar(app))
         saved = _json.loads(app.seen_path.read_text())["prs"]

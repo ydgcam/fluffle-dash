@@ -524,11 +524,13 @@ def test_default_path_order(tmp_path, monkeypatch):
 def test_needs_defaults_and_values(tmp_path):
     from glance.config import NeedsConfig
 
-    assert load(tmp_path / "none.toml").needs == NeedsConfig(True, True, True, False)
+    assert load(tmp_path / "none.toml").needs == NeedsConfig(True, True, True, True, False)
+    assert load(tmp_path / "none.toml").needs.reviews is True
     assert load(EXAMPLE).needs == NeedsConfig()
     cfg = load(write(tmp_path, "[needs]\nprs = false\nbell = true\nmystery = 1\n"))
-    assert cfg.needs == NeedsConfig(sessions=True, fluffle=True, prs=False, bell=True)
+    assert cfg.needs == NeedsConfig(sessions=True, fluffle=True, prs=False, reviews=True, bell=True)
     assert any("mystery" in w for w in cfg.warnings)
+    assert load(write(tmp_path, "[needs]\nreviews = false\n")).needs == NeedsConfig(reviews=False)
 
 
 def test_needs_values_must_be_booleans(tmp_path):
