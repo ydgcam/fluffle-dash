@@ -571,3 +571,16 @@ def test_tail_timestamp_offset_and_z_agree(tmp_path):
 
 def test_read_tail_missing_file(tmp_path):
     assert compat.read_tail(tmp_path / "gone.jsonl") == compat.EMPTY_TAIL
+
+
+@pytest.mark.parametrize("flag", ["isCompactSummary", "isVisibleInTranscriptOnly"])
+def test_tail_compaction_entries_do_not_start_a_turn(tmp_path, flag):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "go"),
+        _say(1, "▸ tk start-ticket · 8 execute"),
+        _user(5, "This session is being continued from a previous conversation.", **{flag: True}),
+        _say(6, _use("t1", command="ls")),
+    ))
+    assert tail.turn_start == _epoch(0)
+    assert tail.step.step == "8"

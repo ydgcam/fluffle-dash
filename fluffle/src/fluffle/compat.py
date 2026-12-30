@@ -475,7 +475,7 @@ def _epoch(stamp) -> float | None:
 
 
 def _starts_turn(entry: dict, content) -> bool:
-    if entry.get("isMeta"):
+    if entry.get("isMeta") or entry.get("isCompactSummary") or entry.get("isVisibleInTranscriptOnly"):
         return False
     if isinstance(content, list):
         if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
