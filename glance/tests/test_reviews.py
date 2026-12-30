@@ -11,7 +11,10 @@ from glance.bitbucket_api import BitbucketClient, BitbucketError
 from glance.config import ReviewsConfig
 from glance.sources.reviews import (
     ACTIVE,
+    APPROVAL,
     APPROVED,
+    CHANGES,
+    COMMENT,
     DRAFT,
     DRAFT_REVIEW,
     IDLE,
@@ -20,10 +23,13 @@ from glance.sources.reviews import (
     QUIET,
     REREVIEW,
     REVIEW,
+    TASK,
     UNKNOWN,
     UNSURE,
+    UPDATE,
     WAITING,
     YOU_APPROVED,
+    PrEvent,
     ReviewItem,
     Reviewer,
     ReviewsSource,
@@ -32,6 +38,7 @@ from glance.sources.reviews import (
     classify_mine,
     my_pending,
     open_tasks,
+    others_events,
     reviewers_of,
 )
 
@@ -52,6 +59,7 @@ FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "bb_prs.json").read_t
 CFG = ReviewsConfig(workspace="example-workspace", repos=("repo-a", "repo-b"), email="you@example.com", me_uuid=ME)
 PRS_RE = re.compile(r"^/2\.0/repositories/example-workspace/([^/]+)/pullrequests$")
 TASKS_RE = re.compile(r"^/2\.0/repositories/example-workspace/([^/]+)/pullrequests/(\d+)/tasks$")
+ACTIVITY_RE = re.compile(r"^/2\.0/repositories/example-workspace/([^/]+)/pullrequests/(\d+)/activity$")
 MINE_RE = re.compile(r"^/2\.0/workspaces/example-workspace/pullrequests/([^/]+)$")
 
 
@@ -63,6 +71,9 @@ class FakeBitbucket:
         self.requests: list[tuple[str, str]] = []
         self.status: dict[str, int] = {}
         self.headers: dict[str, str] = {}  # sent with every self.status response
+
+    def activity_calls(self) -> list[str]:
+        return [p for _, p in self.requests if p.endswith("/activity")]
 
     def task_calls(self) -> list[str]:
         return [p for _, p in self.requests if p.endswith("/tasks")]
@@ -81,6 +92,10 @@ class FakeBitbucket:
         m = TASKS_RE.match(path)
         if m:
             return httpx.Response(200, json={"values": self.data["tasks"].get(f"{m.group(1)}/{m.group(2)}", [])})
+        m = ACTIVITY_RE.match(path)
+        if m:
+            key = f"{m.group(1)}/{m.group(2)}"
+            return httpx.Response(200, json={"values": self.data.get("activity", {}).get(key, [])})
         m = MINE_RE.match(path)
         if m and m.group(1) == ME:
             return httpx.Response(200, json={"values": self.data.get("mine", [])})
@@ -1348,3 +1363,133 @@ async def test_ttl_notices_a_review_sent_without_a_new_updated_on():
     assert kinds(view)[("repo-b", 7)] == YOU_APPROVED
     assert next(i for i in view.items if i.pr_id == 7).open_tasks == 1
     assert fake.task_calls().count(PR7) == 2
+
+
+# ---- other people's activity
+
+AT = "2026-12-02T10:00:00.000000+00:00"
+WHEN = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
+PR1 = REPO_A + "pullrequests/1/"
+
+
+def comment(uuid, at=AT):
+    return {"comment": {"user": {"uuid": uuid}, "created_on": at}}
+
+
+def item_of(view, repo, pr_id):
+    return next(i for i in view.items if (i.repo, i.pr_id) == (repo, pr_id))
+
+
+def test_others_events_filters_me_and_unknown():
+    activity = [
+        comment(OTHER), comment(ME),
+        {"approval": {"user": {"uuid": AUTHOR}, "date": AT}}, {"approval": {"user": {"uuid": ME}, "date": AT}},
+        {"changes_requested": {"user": {"uuid": OTHER}, "date": AT}},
+        {"changes_requested": {"user": {"uuid": ME}, "date": AT}},
+        {"update": {"author": {"uuid": AUTHOR}, "date": "2026-12-02T10:00:00Z"}},
+        {"update": {"author": {"uuid": ME}, "date": AT}},
+        {"comment": {"user": {"display_name": "No Uuid"}, "created_on": AT}},
+        comment(OTHER, "not a time"), comment(OTHER, None),
+        {"comment": "odd"}, {"something_else": {}}, "odd",
+    ]
+    tasks = [
+        {"creator": {"uuid": OTHER}, "created_on": AT},
+        {"creator": {"uuid": ME}, "created_on": AT},
+        {"creator": {"uuid": None}, "created_on": AT},
+        {"creator": {"uuid": OTHER}, "created_on": None},
+    ]
+    assert others_events(activity, tasks, ME) == tuple(
+        PrEvent(kind, WHEN) for kind in (COMMENT, APPROVAL, CHANGES, UPDATE, TASK)
+    )
+    assert others_events(activity[:1], None, ME) == (PrEvent(COMMENT, WHEN),)
+
+
+async def test_events_on_reviewer_and_authored_items():
+    fake = FakeBitbucket()
+    fake.data["activity"] = {"repo-a/1": [comment(OTHER), comment(ME)], "repo-a/40": [comment(AUTHOR)]}
+    fake.data["tasks"]["repo-a/40"] = [{**task(UNRESOLVED, OTHER), "created_on": AT}]
+    fake.data["mine"] = [{
+        "id": 40, "title": "mine", "updated_on": AT, "author": {"uuid": ME},
+        "destination": {"repository": {"full_name": "example-workspace/repo-a"}},
+    }]
+    src, _ = make(fake)
+    view = await src.fetch()
+    assert item_of(view, "repo-a", 1).events == (PrEvent(COMMENT, WHEN),)
+    assert item_of(view, "repo-a", 40).events == (PrEvent(COMMENT, WHEN), PrEvent(TASK, WHEN))
+    assert item_of(view, "repo-a", 2).events == ()
+
+
+async def test_activity_fetched_only_when_updated_on_moves():
+    fake = FakeBitbucket()
+    fake.data["activity"] = {"repo-a/1": [comment(OTHER)]}
+    src, _ = make(fake)
+    await src.fetch()
+    view = await src.fetch()
+    assert fake.activity_calls().count(PR1 + "activity") == 1
+    assert item_of(view, "repo-a", 1).events == (PrEvent(COMMENT, WHEN),)
+
+    fake.data["prs"]["repo-a"][0]["updated_on"] = "2026-12-03T09:00:00.000000+00:00"
+    fake.data["activity"]["repo-a/1"] = [comment(OTHER), comment(AUTHOR)]
+    view = await src.fetch()
+    assert fake.activity_calls().count(PR1 + "activity") == 2
+    assert len(item_of(view, "repo-a", 1).events) == 2
+
+
+async def test_a_task_found_by_a_ttl_refetch_becomes_an_event():
+    src, fake, clock = make_clocked()
+    await src.fetch()
+    fake.data["tasks"]["repo-b/8"] = [{**task(UNRESOLVED, OTHER), "created_on": AT}, task(UNRESOLVED)]
+    clock.now += 900  # updated_on unchanged: the tasks are refetched, the activity is not
+    view = await src.fetch()
+    assert item_of(view, "repo-b", 8).events == (PrEvent(TASK, WHEN),)
+    assert fake.activity_calls().count(REPO_B + "pullrequests/8/activity") == 1
+
+
+async def test_activity_cache_dropped_for_closed_prs():
+    src, fake = make()
+    await src.fetch()
+    pr1 = fake.data["prs"]["repo-a"].pop(0)
+    await src.fetch()
+    fake.data["prs"]["repo-a"].insert(0, pr1)
+    await src.fetch()
+    assert fake.activity_calls().count(PR1 + "activity") == 2
+
+
+@pytest.mark.parametrize("code", [500, 404])
+async def test_activity_failure_gives_none_and_retries_next_poll(code):
+    fake = FakeBitbucket()
+    fake.status[PR1 + "activity"] = code
+    src, _ = make(fake)
+    view = await src.fetch()
+    assert item_of(view, "repo-a", 1).events is None
+    assert item_of(view, "repo-a", 2).events == ()
+    assert view.repo_errors == {}
+    fake.status.clear()
+    view = await src.fetch()
+    assert item_of(view, "repo-a", 1).events == ()
+    assert fake.activity_calls().count(PR1 + "activity") == 2
+
+
+@pytest.mark.parametrize("body", [[], {}, {"values": "odd"}])
+async def test_malformed_activity_gives_none(body):
+    fake = FakeBitbucket()
+
+    def handler(req):
+        if req.url.path == PR1 + "activity":
+            return httpx.Response(200, json=body)
+        return fake(req)
+
+    client = BitbucketClient(CFG, token=lambda: "tok", transport=httpx.MockTransport(handler))
+    view = await ReviewsSource(client, CFG).fetch()
+    assert item_of(view, "repo-a", 1).events is None
+
+
+async def test_activity_429_backs_off_whole_poll():
+    fake = FakeBitbucket()
+    fake.status[PR1 + "activity"] = 429
+    fake.headers["Retry-After"] = "60"
+    src, _ = make(fake)
+    with pytest.raises(BitbucketError) as ei:
+        await src.fetch()
+    assert ei.value.retry_after == 60
+    assert not any(p.startswith(REPO_B) for _, p in fake.requests)

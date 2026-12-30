@@ -57,8 +57,9 @@ MY_PR_FIELDS = ",".join([
 ])
 
 
-# The reviews tasks read: state and creator for the re-review rules, pending for the open-task count.
-TASK_FIELDS = "values.state,values.pending,values.creator.uuid,next"
+# The reviews tasks read: state and creator for the re-review rules, pending for the open-task count, and creator with
+# created_on for other people's new tasks.
+TASK_FIELDS = "values.state,values.pending,values.creator.uuid,values.created_on,next"
 
 # The comment popup (pr_thread): every comment and task of one PR, with enough to thread and label them.
 THREAD_COMMENT_FIELDS = (
@@ -356,8 +357,9 @@ class BitbucketClient:
         return await self._pages(f"/workspaces/{_seg(self._cfg.workspace)}/pullrequests/{_seg(me)}", params)
 
     async def tasks(self, repo: str, pr_id: int) -> list[dict]:
-        """Each task as {"state": ..., "pending": ..., "creator": {"uuid": ...}}; a creator without a uuid gives uuid
-        None, and a pending flag that is not a bool gives None.
+        """Each task as {"state": ..., "pending": ..., "creator": {"uuid": ...}, "created_on": ...}; a creator without
+        a uuid gives uuid None, a pending flag that is not a bool gives None, and so does a state or created_on that is
+        not a string.
 
         A list cut short at MAX_PAGES raises TasksTruncated carrying the tasks seen, in the same shape.
         """
@@ -372,11 +374,12 @@ class BitbucketClient:
         for task in raw:
             creator = task.get("creator")
             uuid = creator.get("uuid") if isinstance(creator, dict) else None
-            state, pending = task.get("state"), task.get("pending")
+            state, pending, created = task.get("state"), task.get("pending"), task.get("created_on")
             out.append({
                 "state": state if isinstance(state, str) else None,
                 "pending": pending if isinstance(pending, bool) else None,
                 "creator": {"uuid": uuid if isinstance(uuid, str) and uuid else None},
+                "created_on": created if isinstance(created, str) else None,
             })
         if truncated:
             # Raised outside the except block, so nothing is chained.
@@ -419,6 +422,17 @@ class BitbucketClient:
         if not isinstance(data, dict):
             raise BitbucketError(UNEXPECTED)
         return data
+
+    async def pr_activity(self, repo: str, pr_id: int) -> list[dict]:
+        """The PR's newest activity entries (comments, approvals, change requests, updates), newest first.
+
+        The first page only: older entries are not needed to tell what is new.
+        """
+        data = await self._get(API_BASE + self._pr_path(repo, pr_id) + "/activity", {"pagelen": 50})
+        values = data.get("values") if isinstance(data, dict) else None
+        if not isinstance(values, list):
+            raise BitbucketError(UNEXPECTED)
+        return [v for v in values if isinstance(v, dict)]
 
     async def _all(self, path: str, params: dict) -> list[dict]:
         """Every item of a listing; one still paged after MAX_PAGES raises, since a checked list must be whole."""
