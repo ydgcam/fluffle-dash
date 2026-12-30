@@ -59,8 +59,33 @@ def test_stale_permission_record_is_ignored():
     assert (s.kind, s.label, s.since) == (SHELL, "shell pytest", 10.0)
 
 
-def test_permission_record_without_a_pending_tool_is_ignored():
-    assert derive_state("busy", tail(turn_start=10.0), 51.0).kind == ACTIVE
+@pytest.mark.parametrize("activity", ["busy", "idle"])
+def test_record_without_a_pending_tool_newer_than_the_transcript_is_held(activity):
+    t = tail(turn_start=10.0, oldest=10.0, final_at=40.0, final_text="Done.", turn_has_text=True)
+    assert derive_state(activity, t, 51.0) == SessionState(HELD, "(held) input", 51.0)
+    assert derive_state(activity, t, 39.0).kind == HELD  # the second absorbs clock rounding
+
+
+@pytest.mark.parametrize("activity,kind", [("busy", ACTIVE), ("idle", IDLE)])
+def test_record_without_a_pending_tool_older_than_the_transcript_is_ignored(activity, kind):
+    t = tail(turn_start=10.0, oldest=10.0, final_at=40.0, final_text="Done.", turn_has_text=True)
+    assert derive_state(activity, t, 38.9).kind == kind
+    assert derive_state(activity, tail(turn_start=60.0, oldest=60.0), 51.0).kind == kind
+
+
+def test_record_without_a_pending_tool_and_no_times_is_held():
+    assert derive_state("idle", tail(), 51.0) == SessionState(HELD, "(held) input", 51.0)
+
+
+def test_record_without_a_pending_tool_outranks_a_tk_checkpoint():
+    t = tail(held=B("review-pr", "", "post the review", True, False), final_at=40.0, turn_has_text=True)
+    assert derive_state("idle", t, 51.0).label == "(held) input"
+    assert derive_state("idle", t, 30.0).label == "(held) review-pr post the review"
+
+
+def test_stale_record_with_a_pending_tool_is_not_input():
+    t = tail(pending=pending("Bash", "pytest"), turn_start=10.0, oldest=10.0)
+    assert derive_state("busy", t, 20.0).kind == SHELL
 
 
 def test_tk_checkpoint_is_held_with_step():
