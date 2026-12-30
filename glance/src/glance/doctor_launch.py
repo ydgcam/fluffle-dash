@@ -182,7 +182,7 @@ def _settings(probe: Probe) -> dict | None:
 
 
 def _claude_tmux(settings: dict) -> bool:
-    """claude-env's claude-tmux on Notification sets the same tmux flag fluffle-hook does."""
+    """claude-env's claude-tmux on Notification: it marks the tmux window, but records no held prompt for glance."""
     hooks = settings.get("hooks")
     groups = hooks.get("Notification") if isinstance(hooks, dict) else None
     for group in groups if isinstance(groups, list) else []:
@@ -194,15 +194,17 @@ def _claude_tmux(settings: dict) -> bool:
 
 
 def needs_checks(cfg: Config, rep, probe: Probe) -> None:
-    """Will the "needs you" badge see sessions waiting? It reads the tmux flag a Notification hook sets."""
+    """Will the "needs you" badge see permission prompts as held? fluffle-hook notify records them."""
     if not cfg.needs.sessions:
         return
     settings = _settings(probe)
+    fix = "run `fluffle setup` (it adds `fluffle-hook notify`)"
     if settings is None:
         rep.line("skip", "needs you", "could not read Claude Code's settings.json")
-    elif has_hook(settings, "Notification", "notify") or _claude_tmux(settings):
-        rep.line("ok", "needs you", "a Notification hook marks waiting sessions")
+    elif has_hook(settings, "Notification", "notify"):
+        rep.line("ok", "needs you", "fluffle-hook notify records permission prompts as held")
+    elif _claude_tmux(settings):
+        rep.line("warn", "needs you", f"permission prompts won't show as held: {fix}")
     else:
-        rep.line("warn", "needs you", "no Notification hook marks waiting sessions, so the badge won't count them: "
-                                      "run `fluffle setup` (it adds `fluffle-hook notify`)")
+        rep.line("warn", "needs you", f"no Notification hook, so permission prompts won't show as held: {fix}")
 

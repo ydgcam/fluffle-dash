@@ -110,6 +110,7 @@ STANDALONE_ONLY_TEXT = "restart and remove are for containers outside a compose 
 NO_BUILD_TEXT = "can't build a container outside a compose stack"
 LOGS_TIMEOUT = 10
 REVIEWERS_RACED = "the PR changed while you were editing; nothing was sent. press e again"
+NO_WINDOW = "can't find that session's tmux window"
 REVIEWERS_NEED_WRITE = "editing reviewers on someone else's PR needs write access to the repository"
 SHELL_TIMEOUT = 5
 FOOTER = " 1-6 zoom · 0 grid · tab focus · r refresh · R all · n new ticket · o open · ? help · q quit"
@@ -125,7 +126,7 @@ HELP = "\n".join([
     "↑↓ select a stack or container · D down · U up · b build · B build no-cache · x prune (containers)",
     "  outside a compose stack: D stop · U start · S restart · X remove (containers)",
     "  on a container: l logs (r reload · f follow) · e shell in a new tmux window · o open its URL (containers)",
-    "!  what needs you (sessions waiting, held fluffle requests, news on your PRs); enter goes there",
+    "!  what needs you (held sessions, held fluffle requests, others' activity on PRs); enter goes there",
     "e  edit reviewers (any open PR) · A approve / unapprove · C request changes / withdraw (reviews, confirmed)",
     "new claude session in a tmux pane, after a confirm: t start-ticket · c resume-ticket · a pr-assist (sprint)",
     "  a pr-assist on your own PR · v review-pr (reviews) · t start-ticket (available)",
@@ -251,7 +252,7 @@ class Sources:
         ticket_prs = None
         if bitbucket is not None and config.jira and config.sprint_flags:
             ticket_prs = TicketPrsSource(bitbucket, config.reviews)
-        attention = functools.partial(needs.fetch, run, _roster)
+        attention = functools.partial(needs.fetch, _roster)
         return cls(fetch_sessions, worktrees, lists, sprint, client, reviews, available, bitbucket, stats, disk,
                    branches, git=run, sessionops=run, engine_run=run, engine_stream=stream, ticket_prs=ticket_prs,
                    needs=attention)
@@ -648,10 +649,9 @@ class GlanceApp(App):
         if snap.data is not None:
             complete = snap.error is None and not snap.data.repo_errors
             self._set_seen(needs.seed(self._seen, items, prune=complete))
-        raw = self._needs_raw or needs.Raw((), {}, None)
+        raw = self._needs_raw or needs.Raw(None)
         sessions = self._snaps["sessions"].data
-        pairs = [(r.session.name, r.session.pid) for r in sessions.rows] if sessions else []
-        found = needs.collect(raw, pairs, items, self._seen, self.config.needs)
+        found = needs.collect(raw, sessions.rows if sessions else [], items, self._seen, self.config.needs)
         if self.config.needs.bell and self._needs_primed and len(found) > len(self._needs):
             self.bell()
         self._needs_primed = self._needs_primed or self._needs_raw is not None
@@ -699,7 +699,13 @@ class GlanceApp(App):
             if runner is None or not os.environ.get("TMUX"):
                 self.notify("not inside tmux: can't switch windows", markup=False)
                 return
-            self.run_worker(self._switch_window(runner, need.target), exit_on_error=False)
+            data = self._snaps["sessions"].data
+            rows = data.rows if data else []
+            pid = next((r.session.pid for r in rows if r.session.session_id == need.target), None)
+            if pid is None:
+                self.notify(NO_WINDOW, markup=False)
+                return
+            self.run_worker(self._switch_window(runner, pid), exit_on_error=False)
         elif need.kind == "pr":
             data = self._snaps["reviews"].data
             item = next((i for i in (data.items if data else []) if i.url == need.target), None)
@@ -710,7 +716,12 @@ class GlanceApp(App):
         else:
             self.notify("decide held requests in the fluffle switchboard", markup=False)
 
-    async def _switch_window(self, runner: Runner, window_id: str) -> None:
+    async def _switch_window(self, runner: Runner, pid: int) -> None:
+        """Switch the tmux client to the window session process `pid` runs in."""
+        window_id = await needs.find_window(runner, pid)
+        if window_id is None:
+            self.notify(NO_WINDOW, markup=False)
+            return
         try:
             done = await runner(["tmux", "switch-client", "-t", window_id], 3)
         except (SourceError, OSError) as e:

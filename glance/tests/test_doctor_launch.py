@@ -191,11 +191,18 @@ def needs_line(c, p) -> str:
     return next(line for line in lines(c, p) if "needs you" in line)
 
 
-def test_needs_hook_from_fluffle_setup_or_claude_tmux_is_ok(tmp_path):
+def test_needs_hook_from_fluffle_setup_is_ok(tmp_path):
     p, _ = probe(tmp_path)
-    for command in ("~/bin/fluffle-hook notify", "[ -x ~/bin/claude-tmux ] && ~/bin/claude-tmux set waiting || true"):
-        settings_file(tmp_path, {"Notification": [{"hooks": [{"type": "command", "command": command}]}]})
-        assert needs_line(cfg(), p) == "ok   needs you: a Notification hook marks waiting sessions"
+    settings_file(tmp_path, {"Notification": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook notify"}]}]})
+    assert needs_line(cfg(), p) == "ok   needs you: fluffle-hook notify records permission prompts as held"
+
+
+def test_needs_hook_claude_tmux_only_warns(tmp_path):
+    p, _ = probe(tmp_path)
+    command = "[ -x ~/bin/claude-tmux ] && ~/bin/claude-tmux set waiting || true"
+    settings_file(tmp_path, {"Notification": [{"hooks": [{"type": "command", "command": command}]}]})
+    assert needs_line(cfg(), p) == ("warn needs you: permission prompts won't show as held: run `fluffle setup` "
+                                    "(it adds `fluffle-hook notify`)")
 
 
 def test_needs_hook_missing_warns_with_the_fix(tmp_path):

@@ -1,53 +1,46 @@
-"""What needs the operator, for the key bar's "needs you" badge: Claude sessions waiting in tmux, fluffle requests
-held for approval, and the operator's own PRs with news since they last looked.
+"""What needs the operator, for the key bar's "needs you" badge: Claude sessions held on the operator, fluffle
+requests held for approval, and other people's news on the PRs the operator wrote or reviews.
 
-- Sessions: claude-env's claude-tmux hook sets the tmux window option @claude_state to "waiting" on Notification
-  (a permission or idle prompt) and on Stop. A waiting window is named by the `claude agents` sessions whose
-  process descends from one of its panes. The flag is per window, so a window counts once.
+- Sessions: a session whose derived state (fluffle.state) is held: a permission prompt, a question or plan approval,
+  or a flow step that says it's held. Busy, waiting and idle sessions don't count.
 - Fluffle: the `held` count in fluffled's roster reply; None (unknown) from a fluffled too old to send it.
-- PRs: an authored PR is new when it was updated after the mark in the seen file. A PR is marked when first listed
-  (so nothing floods on first run), unless changes were already requested, and again when the operator opens or
-  peeks it.
+- PRs: other people's events on a PR newer than its mark in the seen file count: changes requested, approvals,
+  comments and tasks, and on a PR the operator reviews also its updates. A PR is marked when first listed (so nothing
+  floods on first run), unless it is the operator's own with changes already requested, and again when the operator
+  opens or peeks it. When the events are unknown, an update after the mark reads as "new activity".
 """
 
 import asyncio
 import json
 import os
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fluffle import client
-from fluffle.launcher import PS, parse_ps  # noqa: F401 (parse_ps re-exported for tests)
+from fluffle.launcher import PS, parse_ps
+from fluffle.state import HELD
 from glance.config import NeedsConfig
 from glance.run import Runner
 from glance.snapshot import SourceError
-from glance.sources.reviews import ReviewItem
+from glance.sources.reviews import APPROVAL, CHANGES, COMMENT, TASK, UPDATE, ReviewItem
+from glance.sources.sessions import SessionRow
 
-FIELDS = "\t".join(["#{window_id}", "#{session_name}", "#{window_index}", "#{window_name}", "#{pane_pid}",
-                    "#{@claude_state}"])
-TMUX_ARGV = ["tmux", "list-panes", "-a", "-F", FIELDS]
+PANES_ARGV = ["tmux", "list-panes", "-a", "-F", "#{window_id}\t#{pane_pid}"]
 TIMEOUT = 3
 MAX_DEPTH = 64  # ancestry walk cap: a ppid loop in a ps snapshot ends here
-
-
-@dataclass(frozen=True)
-class Window:
-    window_id: str
-    session_name: str
-    window_index: str
-    name: str
-    pane_pids: tuple[int, ...]
+# Other people's event kinds that count on the operator's own PRs; a PR the operator reviews also counts updates.
+AUTHORED_KINDS = frozenset({CHANGES, APPROVAL, COMMENT, TASK})
+REVIEW_KINDS = AUTHORED_KINDS | {UPDATE}
 
 
 @dataclass(frozen=True)
 class Raw:
-    """One poll: the waiting tmux windows, the process table (only read when something waits), the held count."""
+    """One poll: fluffled's held-request count (None: unknown)."""
 
-    waiting: tuple[Window, ...]
-    procs: dict[int, tuple[int, str]]
     held: int | None
 
 
@@ -55,39 +48,34 @@ class Raw:
 class Need:
     kind: str  # session, fluffle or pr
     label: str
-    target: str | None  # session: the tmux window id; pr: its URL
+    target: str | None  # session: its session id; pr: its URL
 
 
-def parse_waiting(text: str) -> tuple[Window, ...]:
-    """The windows whose @claude_state is "waiting", from `tmux list-panes -a -F FIELDS`, with all their panes."""
-    found: dict[str, Window] = {}
+# ---- a session's tmux window
+
+
+def parse_panes(text: str) -> dict[int, str]:
+    """pane pid -> window id, from `tmux list-panes -a -F "#{window_id}\t#{pane_pid}"` (PANES_ARGV); bad lines are
+    skipped."""
+    out: dict[int, str] = {}
     for line in text.splitlines():
         parts = line.split("\t")
-        if len(parts) != 6 or parts[5] != "waiting" or not parts[4].isdigit():
-            continue
-        wid, session, index, name, pid, _ = parts
-        held = found.get(wid)
-        pids = (held.pane_pids if held else ()) + (int(pid),)
-        found[wid] = Window(wid, session, index, name, pids)
-    return tuple(found.values())
+        if len(parts) == 2 and parts[1].isdigit():
+            out[int(parts[1])] = parts[0]
+    return out
 
 
-def window_sessions(windows: Iterable[Window], procs: Mapping[int, tuple[int, str]],
-                    sessions: Iterable[tuple[str, int]]) -> dict[str, list[str]]:
-    """window id -> the names of the sessions (name, pid) running in one of its panes, sorted."""
-    pane_window = {pid: w.window_id for w in windows for pid in w.pane_pids}
-    out: dict[str, list[str]] = {}
-    for name, pid in sessions:
-        cur = pid
-        for _ in range(MAX_DEPTH):
-            if cur in pane_window:
-                out.setdefault(pane_window[cur], []).append(name)
-                break
-            parent = procs.get(cur)
-            if parent is None:
-                break
-            cur = parent[0]
-    return {wid: sorted(names) for wid, names in out.items()}
+def window_of(pid: int, panes: dict[int, str], procs: dict[int, tuple[int, str]]) -> str | None:
+    """The window of the pane whose process is `pid` or its nearest ancestor; None when no ancestor is a pane."""
+    cur = pid
+    for _ in range(MAX_DEPTH):
+        if cur in panes:
+            return panes[cur]
+        parent = procs.get(cur)
+        if parent is None:
+            return None
+        cur = parent[0]
+    return None
 
 
 async def _stdout(runner: Runner, argv: list[str]) -> str | None:
@@ -98,16 +86,17 @@ async def _stdout(runner: Runner, argv: list[str]) -> str | None:
     return done.stdout if done.rc == 0 else None
 
 
-async def fetch(runner: Runner, roster_call: Callable[[], dict], env: Mapping[str, str] = os.environ) -> Raw:
-    """Never raises: a part that fails reads as nothing waiting (tmux) or unknown (held)."""
-    waiting: tuple[Window, ...] = ()
-    procs: dict[int, tuple[int, str]] = {}
-    if env.get("TMUX"):
-        text = await _stdout(runner, TMUX_ARGV)
-        waiting = parse_waiting(text) if text else ()
-        if waiting:
-            ps = await _stdout(runner, PS)
-            procs = parse_ps(ps) if ps else {}
+async def find_window(runner: Runner, pid: int) -> str | None:
+    """The tmux window process `pid` runs in; None when tmux or ps fails or it is in no pane. Never raises."""
+    text = await _stdout(runner, PANES_ARGV)
+    if not text:
+        return None
+    ps = await _stdout(runner, PS)
+    return window_of(pid, parse_panes(text), parse_ps(ps) if ps else {})
+
+
+async def fetch(roster_call: Callable[[], dict]) -> Raw:
+    """Never raises: a roster call that fails reads as unknown."""
     held = None
     try:
         resp = await asyncio.to_thread(roster_call)
@@ -116,7 +105,7 @@ async def fetch(runner: Runner, roster_call: Callable[[], dict], env: Mapping[st
             held = value
     except (client.NotRunning, client.DaemonError, OSError):
         pass
-    return Raw(waiting, procs, held)
+    return Raw(held)
 
 
 # ---- seen state
@@ -164,48 +153,80 @@ def pr_key(item: ReviewItem) -> str:
     return f"{item.repo}#{item.pr_id}"
 
 
+def _latest(item: ReviewItem) -> str:
+    """The stamp to mark a PR at: its update or its newest event, whichever is later (an event need not move the
+    PR's updated time)."""
+    return stamp(max([item.updated, *(e.at for e in item.events or ())]))
+
+
 def seed(seen: dict[str, str], items: Iterable[ReviewItem], *, prune: bool = False) -> dict[str, str]:
-    """Mark authored PRs seen when first listed ("" when changes were requested already, so those show). With
+    """Mark PRs seen when first listed ("" for an authored PR with changes requested already, so those show). With
     `prune` (the listing was complete), PRs no longer listed are dropped. Returns `seen` itself when unchanged."""
-    authored = {pr_key(i): i for i in items if i.authored}
-    out = {k: v for k, v in seen.items() if k in authored} if prune else dict(seen)
-    for key, i in authored.items():
+    listed = {pr_key(i): i for i in items}
+    out = {k: v for k, v in seen.items() if k in listed} if prune else dict(seen)
+    for key, i in listed.items():
         if key not in out:
-            out[key] = "" if i.changes_requested else stamp(i.updated)
+            out[key] = "" if i.authored and i.changes_requested else _latest(i)
     return seen if out == seen else out
 
 
 def is_new(item: ReviewItem, seen: Mapping[str, str]) -> bool:
+    """Updated after its mark; a PR never seeded is not new."""
     key = pr_key(item)
-    return item.authored and key in seen and stamp(item.updated) > seen[key]
+    return key in seen and stamp(item.updated) > seen[key]
 
 
 def mark(seen: dict[str, str], item: ReviewItem) -> dict[str, str]:
-    if not item.authored:
-        return seen
-    return {**seen, pr_key(item): stamp(item.updated)}
+    return {**seen, pr_key(item): _latest(item)}
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def pr_news(item: ReviewItem, seen: Mapping[str, str]) -> str | None:
+    """What other people did on the PR since its mark, e.g. "2 comments, 1 task"; None when nothing counts or the PR
+    was never seeded."""
+    key = pr_key(item)
+    if key not in seen:
+        return None
+    since = seen[key]
+    if since == "" and item.changes_requested:
+        return "changes requested"
+    if item.events is None:
+        return "new activity" if is_new(item, seen) else None
+    kinds = AUTHORED_KINDS if item.authored else REVIEW_KINDS
+    counts = Counter(e.kind for e in item.events if e.kind in kinds and stamp(e.at) > since)
+    parts = [
+        "changes requested" if counts[CHANGES] else "",
+        "approved" if counts[APPROVAL] else "",
+        _plural(counts[COMMENT], "comment") if counts[COMMENT] else "",
+        _plural(counts[TASK], "task") if counts[TASK] else "",
+        "updated" if counts[UPDATE] else "",
+    ]
+    return ", ".join(p for p in parts if p) or None
 
 
 # ---- collect
 
 
-def collect(raw: Raw, sessions: Iterable[tuple[str, int]], items: Iterable[ReviewItem], seen: Mapping[str, str],
+def collect(raw: Raw, rows: Iterable[SessionRow], items: Iterable[ReviewItem], seen: Mapping[str, str],
             cfg: NeedsConfig) -> list[Need]:
-    """Everything waiting on the operator: sessions, then fluffle requests, then PRs."""
+    """Everything waiting on the operator: held sessions, then fluffle requests, then PRs with news."""
     out: list[Need] = []
     if cfg.sessions:
-        names = window_sessions(raw.waiting, raw.procs, sessions)
-        for w in raw.waiting:
-            who = names.get(w.window_id)
-            label = f"{w.name}: {', '.join(who)}" if who else f"window {w.window_index} {w.name}"
-            out.append(Need("session", label, w.window_id))
+        for row in rows:
+            state = row.session.state
+            if state is not None and state.kind == HELD:
+                out.append(Need("session", f"{row.session.name}: {state.label}", row.session.session_id))
     if cfg.fluffle and raw.held:
         out.append(Need("fluffle", f"{raw.held} fluffle request{'' if raw.held == 1 else 's'} held for you", None))
-    if cfg.prs:
-        for i in items:
-            if is_new(i, seen):
-                why = "changes requested" if i.changes_requested else "new activity"
-                out.append(Need("pr", f"{i.repo}#{i.pr_id} {why}: {i.title}", i.url))
+    for i in items:
+        if not (cfg.prs if i.authored else cfg.reviews):
+            continue
+        why = pr_news(i, seen)
+        if why:
+            out.append(Need("pr", f"{i.repo}#{i.pr_id} {why}: {i.title}", i.url))
     return out
 
 
