@@ -10,7 +10,8 @@ change in any release:
   Its latest main-thread line's `cwd` is where the session's shell is now, and its assistant lines' `tool_use` inputs
   (`file_path`, `path`, `notebook_path`, Bash `command`) are where it works (glance's session-to-ticket links).
   Its `user` lines and `queued_command` attachments hold what the human typed (first_prompts), and its `tool_use`
-  blocks what the session did lately (recent_actions).
+  blocks what the session did lately (recent_actions). The current turn (its start, pending tool call and the tk
+  breadcrumbs in the assistant's text) comes from the `user`/`assistant` lines and their `timestamp` (read_tail).
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
 - The orphan tagger's CLI flags (fluffle.orphans.tagger_argv): `claude -p --tools "" --strict-mcp-config
@@ -29,6 +30,7 @@ import re
 import shlex
 import subprocess
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -343,13 +345,19 @@ def _user_text(entry: dict) -> str | None:
     return _clean_user_text(content) if isinstance(content, str) else None
 
 
-def _tool_summary(name: str, args) -> str:
+def _tool_target(args) -> str:
+    """What a tool call aimed at, on one clipped line; "" when its input doesn't say."""
     if isinstance(args, dict):
         for key in _TOOL_SUMMARY_KEYS:
             value = args.get(key)
             if isinstance(value, str) and value.strip():
-                return f"{name} {_clip(value, ACTION_TARGET_CLIP)}"
-    return name
+                return _clip(value, ACTION_TARGET_CLIP)
+    return ""
+
+
+def _tool_summary(name: str, args) -> str:
+    target = _tool_target(args)
+    return f"{name} {target}" if target else name
 
 
 def _main_entry(line: bytes) -> dict | None:
@@ -395,6 +403,139 @@ def recent_actions(path: Path, n: int = 10, cap: int = TRANSCRIPT_CAP) -> list[s
     except (OSError, ValueError):
         return []
     return actions[: max(n, 0)]
+
+
+# --- transcripts: the live tail and tk breadcrumbs ----------------------------------------------------------------
+
+# A tk skill marks where it is with a line of its own: `▸ tk <skill> · <step id> <label>`,
+# `▸ tk <skill> · held · <what's needed>` or `▸ tk <skill> · done`.
+BREADCRUMB_RE = re.compile(
+    r"^▸ tk (?P<skill>[\w-]+) · "
+    r"(?:(?P<held>held) · (?P<need>\S.*?)|(?P<done>done)|(?P<step>\d[\w.]*) (?P<label>\S.*?))[ \t]*$", re.M)
+_FENCE_RE = re.compile(r"^\s*(`{3,})([^`]*)$")
+
+# User-role text that doesn't start a turn. Unlike _NOISE_PREFIXES, wakes, task notifications and slash commands do:
+# the session works on them.
+_NOT_A_TURN_PREFIXES = ("<system-reminder", "Caveat:", "Base directory for this skill:", "<bash-", "<local-command-",
+                        "[Request interrupted")
+
+
+class Breadcrumb(NamedTuple):
+    skill: str
+    step: str  # "" when held or done
+    label: str  # when held, what's needed; "" when done
+    held: bool
+    done: bool
+
+
+def breadcrumbs(text: str) -> list[Breadcrumb]:
+    """The breadcrumb lines in `text`, in order, skipping any quoted inside a ``` fence."""
+    found: list[Breadcrumb] = []
+    fence = 0  # the open fence's length; 0 outside one
+    for line in text.splitlines():
+        if mark := _FENCE_RE.match(line):
+            if not fence:
+                fence = len(mark[1])
+            elif len(mark[1]) >= fence and not mark[2].strip():
+                fence = 0
+        elif not fence and (m := BREADCRUMB_RE.match(line)):
+            found.append(Breadcrumb(m["skill"], m["step"] or "", m["need"] or m["label"] or "",
+                                    bool(m["held"]), bool(m["done"])))
+    return found
+
+
+class PendingTool(NamedTuple):
+    name: str
+    head: str  # what it aimed at, clipped and redacted
+    at: float
+
+
+class Tail(NamedTuple):
+    """The end of a transcript: the newest turn, plus the last step of the one before. Times are epoch seconds."""
+
+    turn_start: float | None  # None when no turn start is within reach
+    oldest: float | None  # the oldest time read: the fallback when turn_start is None
+    final_at: float | None
+    final_text: str  # the newest turn's latest assistant text
+    pending: PendingTool | None  # its newest tool call with no result yet
+    step: Breadcrumb | None  # its newest breadcrumb that isn't a hold
+    held: Breadcrumb | None  # the hold final_text ends on
+    prev_step: Breadcrumb | None  # the turn before's newest breadcrumb that isn't a hold
+    turn_has_text: bool
+
+
+EMPTY_TAIL = Tail(None, None, None, "", None, None, None, None, False)
+
+
+def _epoch(stamp) -> float | None:
+    try:
+        return datetime.fromisoformat(stamp).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _starts_turn(entry: dict, content) -> bool:
+    if entry.get("isMeta"):
+        return False
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return False
+        content = _joined_text(content)
+    if not isinstance(content, str):
+        return False
+    text = content.strip()
+    return bool(text) and not text.startswith(_NOT_A_TURN_PREFIXES)
+
+
+def _joined_text(blocks: list) -> str:
+    return "\n".join(b["text"] for b in blocks
+                     if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+
+
+def read_tail(path: Path, cap: int = TRANSCRIPT_CAP) -> Tail:
+    """The newest turn's state, read back from the end to the previous turn's start or at most `cap` bytes.
+    EMPTY_TAIL when the transcript can't be read."""
+    turn_start = oldest = final_at = pending = step = prev_step = None
+    final_text = ""
+    in_previous = False  # walked past the newest turn's start
+    answered: set[str] = set()  # tool_use ids with a result, which is always newer than the call
+    try:
+        for line in _lines_back(path, cap):
+            entry = _main_entry(line)
+            if not entry or entry.get("type") not in ("user", "assistant"):
+                continue
+            at = _epoch(entry.get("timestamp"))
+            if at is not None:
+                oldest = at if oldest is None else min(oldest, at)
+            message = entry.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+            if entry["type"] == "user":
+                answered.update(i for b in blocks
+                                if b.get("type") == "tool_result" and isinstance(i := b.get("tool_use_id"), str))
+                if _starts_turn(entry, content):
+                    if in_previous:
+                        break
+                    turn_start, in_previous = at, True
+                continue
+            text = content if isinstance(content, str) else _joined_text(blocks)
+            latest = next((b for b in reversed(breadcrumbs(text)) if not b.held), None)
+            if in_previous:
+                prev_step = prev_step or latest
+                continue
+            step = step or latest
+            if text and not final_text:
+                final_text, final_at = text, at
+            for block in reversed(blocks):
+                if pending or block.get("type") != "tool_use":
+                    continue
+                tool_id = block.get("id")
+                if isinstance(tool_id, str) and tool_id not in answered:
+                    pending = PendingTool(str(block.get("name") or "?"), _tool_target(block.get("input")), at or 0.0)
+    except (OSError, ValueError, RecursionError):
+        return EMPTY_TAIL
+    held = next((b for b in reversed(breadcrumbs(final_text)) if b.held), None)
+    return Tail(turn_start, oldest, final_at, final_text, pending, step, held, prev_step, bool(final_text))
 
 
 # --- claude -p --output-format json -------------------------------------------------------------------------------
