@@ -86,8 +86,7 @@ def stop_state(payload: dict, sleep=time.sleep) -> str | None:
     tail = compat.read_tail(path) if path else compat.EMPTY_TAIL
     message = payload.get("last_assistant_message")
     if isinstance(message, str) and message:
-        held = next((b for b in reversed(compat.breadcrumbs(message)) if b.held), None)
-        tail = tail._replace(final_text=message, held=held, turn_has_text=True)
+        tail = tail._replace(final_text=message, held=compat.final_hold(message), turn_has_text=True)
     elif path and not tail.final_text:
         sleep(STOP_REREAD_DELAY)
         tail = compat.read_tail(path)

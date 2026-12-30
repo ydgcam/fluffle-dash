@@ -514,6 +514,13 @@ def test_tail_held_only_when_in_final_text(tmp_path):
     assert still.step is None
 
 
+def test_tail_held_only_when_it_is_the_newest_breadcrumb(tmp_path):
+    text = "▸ tk start-ticket · held · approve the plan\napproved, carrying on\n▸ tk start-ticket · done"
+    tail = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, text)))
+    assert tail.held is None
+    assert tail.step.done
+
+
 def test_tail_step_is_the_newest_non_held_breadcrumb(tmp_path):
     tail = compat.read_tail(_jsonl(
         tmp_path,

@@ -253,6 +253,12 @@ def test_stop_state_uses_last_assistant_message_over_the_transcript(tmp_path):
                            sleep=_never_sleep) == "waiting"
 
 
+def test_stop_state_held_only_when_the_hold_is_the_newest_breadcrumb(tmp_path):
+    path = _transcript(tmp_path, _user(0, "go"), _say(1, "Done."))
+    message = "▸ tk start-ticket · held · approve the plan\napproved\n▸ tk start-ticket · done"
+    assert hook.stop_state({"transcript_path": path, "last_assistant_message": message}, sleep=_never_sleep) is None
+
+
 def test_stop_state_without_a_transcript_reads_the_message(tmp_path):
     assert hook.stop_state({"last_assistant_message": "Shall I push it?"}, sleep=_never_sleep) == "waiting"
     assert hook.stop_state({"transcript_path": str(tmp_path / "gone.jsonl"), "last_assistant_message": HELD_REPLY},

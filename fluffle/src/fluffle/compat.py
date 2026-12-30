@@ -453,6 +453,13 @@ def breadcrumbs(text: str) -> list[Breadcrumb]:
             for line in unfenced_lines(text) if (m := BREADCRUMB_RE.match(line))]
 
 
+def final_hold(text: str) -> Breadcrumb | None:
+    """The hold `text` ends on: its newest breadcrumb when that is a hold, else None (a later step or done means the
+    flow moved past it)."""
+    bs = breadcrumbs(text)
+    return bs[-1] if bs and bs[-1].held else None
+
+
 class PendingTool(NamedTuple):
     name: str
     head: str  # what it aimed at, clipped and redacted
@@ -469,7 +476,7 @@ class Tail(NamedTuple):
     final_text: str  # the newest turn's latest assistant text
     pending: PendingTool | None  # its newest tool call with no result yet
     step: Breadcrumb | None  # its newest breadcrumb that isn't a hold
-    held: Breadcrumb | None  # the hold final_text ends on
+    held: Breadcrumb | None  # the hold final_text ends on (final_hold)
     prev_step: Breadcrumb | None  # the turn before's newest breadcrumb that isn't a hold
     turn_has_text: bool
 
@@ -551,8 +558,8 @@ def read_tail(path: Path, cap: int = TRANSCRIPT_CAP) -> Tail:
                                           started.get(tool_id))
     except (OSError, ValueError, RecursionError):
         return EMPTY_TAIL
-    held = next((b for b in reversed(breadcrumbs(final_text)) if b.held), None)
-    return Tail(turn_start, oldest, final_at, final_text, pending, step, held, prev_step, bool(final_text))
+    return Tail(turn_start, oldest, final_at, final_text, pending, step, final_hold(final_text), prev_step,
+                bool(final_text))
 
 
 # --- claude -p --output-format json -------------------------------------------------------------------------------
