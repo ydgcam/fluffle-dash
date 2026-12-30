@@ -521,6 +521,13 @@ def test_tail_held_only_when_it_is_the_newest_breadcrumb(tmp_path):
     assert tail.step.done
 
 
+def test_tail_whitespace_only_text_is_not_the_final_text(tmp_path):
+    tail = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, "Should I push it?"), _say(2, "\n\n")))
+    assert (tail.final_text, tail.final_at) == ("Should I push it?", _epoch(1))
+    blank = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, " \n")))
+    assert (blank.final_text, blank.final_at, blank.turn_has_text) == ("", None, False)
+
+
 def test_tail_step_is_the_newest_non_held_breadcrumb(tmp_path):
     tail = compat.read_tail(_jsonl(
         tmp_path,
