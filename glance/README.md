@@ -7,11 +7,11 @@ An always-on terminal dashboard for a developer's day, built for a tmux pane nex
 | 1 | sprint | your Jira issues in the open sprint, with their branches, PRs and a swimlane check |
 | 2 | reviews | Bitbucket pull requests: yours, and those waiting on your review |
 | 3 | available | unassigned issues you could pick up |
-| 4 | sessions | running Claude Code sessions, the ticket each one is on, and their fluffle membership if you use fluffle |
+| 4 | sessions | running Claude Code sessions: what each is doing and for how long, the ticket it is on, and its fluffle membership if you use fluffle |
 | 5 | worktrees | your local repos and worktrees: branch, dirty state, ahead/behind |
 | 6 | containers | Docker and Podman containers and compose stacks, with disk use |
 
-Rows are linked by the ticket key in their branch name. A session goes by where it works now, not the directory it launched in (usually the repo's main clone, on some other ticket's branch): the checkout its edits, commits and test runs point at, else the ticket it was started for, re-read on every refresh. Select a sprint issue and its worktree, PR, sessions and wt-serve container are marked in the other panels. The key bar shows what needs you: sessions waiting at a prompt, fluffle requests held for your approval, and news on your PRs.
+Rows are linked by the ticket key in their branch name. A session goes by where it works now, not the directory it launched in (usually the repo's main clone, on some other ticket's branch): the checkout its edits, commits and test runs point at, else the ticket it was started for, re-read on every refresh. Select a sprint issue and its worktree, PR, sessions and wt-serve container are marked in the other panels. The key bar shows [what needs you](#what-needs-you): held sessions, fluffle requests held for your approval, and other people's activity on PRs.
 
 From any row, glance can start a Claude session on it in a new tmux pane. For example, `t` on a sprint issue runs `/start-ticket KEY`. Every launch, Jira write and git action asks you to confirm first.
 
@@ -30,7 +30,7 @@ glance supports **Jira Cloud** and **Bitbucket Cloud**. Every panel is optional:
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.2.4#subdirectory=glance"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@glance-v0.3.0#subdirectory=glance"
 ```
 
 This also installs fluffle. Upgrade by installing a newer tag with `--force`.
@@ -85,13 +85,44 @@ Press `?` in glance for the full list.
 | `m` | move the issue to another status |
 | `e` / `A` / `C` (reviews) | edit reviewers (any open PR) / approve / request changes |
 | `c` / `p` / `P` / `g` (worktrees) | checkout / pull / push / delete local branches whose upstream is gone |
-| `G` (worktrees) | clean up merged tickets: remove the wt-serve container, kill idle sessions, remove the worktree (one confirm) |
+| `G` (worktrees) | clean up merged tickets: remove the wt-serve container, kill idle sessions (never held ones), remove the worktree (one confirm) |
 | `enter` / `x` (sessions) | go to / kill a session |
 | `D` / `U` / `b` / `B` / `x` (containers) | down / up / build / build no-cache / prune |
 | `D` / `U` / `S` / `X` (containers outside a compose stack) | stop / start / restart / remove |
 | `l` / `e` / `o` (containers) | logs (`r` reload, `f` follow) / shell in a new tmux window / open the served URL |
 | `!` | what needs you; `enter` goes there |
 | `n` / `o` / `r` / `R` / `q` | new ticket / open in browser / refresh / refresh all / quit |
+
+## Session states
+
+The sessions panel shows each interactive session's state, in colour, with its glyph:
+
+| State | Colour | Means |
+|---|---|---|
+| `active`, or a tk step | green | it is working |
+| `shell <command>` | blue | it is running a shell command |
+| `(held) …` | red | it is certainly stopped on you: a permission prompt or other input request, a question or plan approval, or a tk checkpoint |
+| `(waiting)` | yellow | it stopped, and its last message reads like a question. A guess that errs towards showing |
+| `idle` | grey | it stopped, and asked nothing |
+
+The `for` column, left of `age`, is how long the session has been in that state: since its turn started while active or in a shell, and since it began waiting when held or waiting. It is blank for background sessions, which show the state `claude agents` lists, and `—` when idle. `>2h` means at least that long: the turn's start is further back than glance reads.
+
+With the [tk plugin](../plugin/README.md), a session in a flow shows its skill and step, such as `start·7 plan`, or `(held) start·7 plan` at a checkpoint. glance reads these from the breadcrumb lines the skills print, so a reply without one shows no step.
+
+States come from each session's transcript, so restarting glance doesn't reset them. Permission prompts and other input requests also need fluffle's hooks (`fluffle setup`); `glance doctor` checks for the one that records them. On a narrow terminal the ticket column is dropped first, then `for`, and then the state and fluffle columns shrink.
+
+## What needs you
+
+The key bar's `● N need you · !` counts, and `!` lists:
+
+- held sessions (not waiting or idle ones). `enter` goes to the session's tmux window;
+- fluffle requests held for your approval;
+- on your PRs, other people's comments, tasks, approvals and change requests;
+- on PRs you review, the same, plus updates such as new pushes.
+
+PR activity counts from when you last opened or peeked the PR. Your own pushes and replies don't count. If Bitbucket's activity can't be read, any update shows as `new activity`.
+
+`[needs]` in glance.toml turns each off (`sessions`, `fluffle`, `prs`, `reviews`) and rings the terminal bell on a rise (`bell = true`).
 
 ## Launch shortcuts
 
@@ -126,7 +157,7 @@ review = "/review-pr {url}"
 | `[sprint_flags]` | the swimlane check's column names |
 | `[project_repos]` | Jira project key → repo name, for grouping and for where launches start |
 | `[launch]` | the launch shortcuts' prompts (above) |
-| `[needs]` | which sources the "need you" badge counts (sessions, fluffle, prs) and whether it rings the bell |
+| `[needs]` | which sources the "need you" badge counts (sessions, fluffle, prs, reviews) and whether it rings the bell |
 
 Unknown keys produce a warning, shown in glance and by doctor. A malformed file is an error that names the line.
 

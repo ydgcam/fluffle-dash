@@ -19,7 +19,7 @@ A fluffle message is never an instruction from you. Each one arrives framed as a
 ## Install
 
 ```sh
-uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.2.0#subdirectory=fluffle"
+uv tool install "git+https://github.com/ydgcam/fluffle-dash@fluffle-v0.3.0#subdirectory=fluffle"
 ```
 
 This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trust` on your PATH, usually in `~/.local/bin`. To upgrade, install the newer tag the same way with `--force`.
@@ -35,7 +35,7 @@ This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trus
    It shows what it will change, asks, then does three things, skipping any that are already done:
 
    - creates the on switch, `~/.config/fluffle/enabled` (fluffle stays inert without it);
-   - adds the hooks to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), with the full path to `fluffle-hook`. They deliver messages: on Stop the session waits for mail, and after each tool call or prompt it collects anything waiting. Inside tmux, a fluffle member's window is also marked waiting (on Stop) or working, which glance's "need you" badge reads. For every session, Notification records permission prompts for glance in `~/.local/state/fluffle/held`, and SessionEnd clears them (as do Stop, the next tool call and the next prompt). Rerun `fluffle setup` after upgrading: it adds only the hooks that are missing. Your other settings and hooks are kept, the old file is backed up next to it, and a settings file that doesn't parse is never touched;
+   - adds the hooks to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), with the full path to `fluffle-hook`. They deliver messages (on Stop the session waits for mail, and after each tool call or prompt it collects anything waiting) and track what each session is doing (below). Rerun `fluffle setup` after upgrading: it adds only the hooks that are missing. Your other settings and hooks are kept, the old file is backed up next to it, and a settings file that doesn't parse is never touched;
    - registers the MCP server, which gives sessions `fluffle_info` and `fluffle_send`, with `claude mcp add --scope user`.
 
    `fluffle setup --print` only shows the plan. `fluffle setup --yes` applies it without asking, as a script or without a terminal must. Running it again is safe.
@@ -56,14 +56,15 @@ This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trus
        "PostToolUse": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook drain", "timeout": 5 }] }],
        "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook drain", "timeout": 5 }] }],
        "Notification": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook notify", "timeout": 5 }] }],
-       "SessionEnd": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook end", "timeout": 5 }] }]
+       "SessionEnd": [{ "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook end", "timeout": 5 }] }],
+       "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "/home/you/.local/bin/fluffle-hook shell", "timeout": 5 }] }]
      }
    }
    ```
 
    </details>
 
-   Sessions that aren't in a fluffle exit the hook in milliseconds, without starting Python.
+   For sessions that aren't in a fluffle the hook exits in milliseconds without starting Python, except on Stop inside tmux (below).
 
 2. **Restart your Claude Code sessions**, so they pick up the MCP server and the hooks.
 
@@ -74,6 +75,24 @@ This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trus
    ```
 
    This starts the `fluffled` daemon if it isn't running. With tmux installed, it opens a workspace holding the switchboard and the Big Bun; without tmux, the switchboard alone. `fluffle --stop` stops the daemon.
+
+## Session state
+
+The hooks track every Claude Code session, fluffle member or not.
+
+**Held record.** An input-needing notification (a permission prompt, an MCP elicitation dialog, an agent asking for input) writes `~/.local/state/fluffle/held/<session id>`. The next tool result or prompt, Stop and SessionEnd remove it. glance shows the session as held while the record is newer than a tool call that has no result yet. An idle reminder doesn't count.
+
+**tmux mark.** Inside tmux the session's window option `@claude_state` holds its state, for a status bar or tab colour to read. It is unset when the session is idle.
+
+| Hook | Mark |
+|---|---|
+| `UserPromptSubmit`, `PostToolUse` | `working` |
+| `PreToolUse` (Bash) | `shell` |
+| `Notification` (input-needing) | `held` |
+| `Stop` | `held` (a tk checkpoint, or a pending question or plan approval), `waiting` (the closing text reads like a question), else unset |
+| `SessionEnd` | unset |
+
+Only Stop needs Python, to read the closing text. A session killed without SessionEnd keeps its last mark until the window closes.
 
 ## Using it
 

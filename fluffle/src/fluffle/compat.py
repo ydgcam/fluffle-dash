@@ -16,7 +16,8 @@ change in any release:
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook). A Stop payload's
   `transcript_path` and `last_assistant_message` give the turn's closing text (hook.stop_state).
   bin/fluffle-hook also reads a Notification payload's `notification_type` (`permission_prompt`,
-  `elicitation_dialog`, `elicitation_url_dialog` or `agent_needs_input`; without that field, a `message` mentioning permission) to record a session as held (read_held).
+  `elicitation_dialog`, `elicitation_url_dialog` or `agent_needs_input`; without that field, a `message` mentioning
+  permission) to record a session as held (read_held).
 - The orphan tagger's CLI flags (fluffle.orphans.tagger_argv): `claude -p --tools "" --strict-mcp-config
   --setting-sources "" --no-session-persistence` takes its prompt on stdin, runs with no tools and saves no
   transcript, and `--output-format json` prints one object with the text in `result` (print_result_text).
@@ -594,15 +595,15 @@ _HELD_SID_RE = re.compile(r"[A-Za-z0-9-]+")
 
 
 def held_dir(env=None) -> Path:
-    """Where bin/fluffle-hook records sessions held on a permission prompt: $FLUFFLE_HELD_DIR, else
+    """Where bin/fluffle-hook records sessions held on an input-needing notification: $FLUFFLE_HELD_DIR, else
     ~/.local/state/fluffle/held. Not created here."""
     env = os.environ if env is None else env
     return Path(env.get("FLUFFLE_HELD_DIR") or Path.home() / ".local" / "state" / "fluffle" / "held")
 
 
 def read_held(sid: str, env=None) -> float | None:
-    """When session `sid` was last held on a permission prompt (epoch seconds), or None when it has no readable record
-    (or `sid` isn't a plain id)."""
+    """When session `sid` was last held on an input-needing notification (epoch seconds), or None when it has no
+    readable record (or `sid` isn't a plain id)."""
     if not _HELD_SID_RE.fullmatch(sid):
         return None
     try:

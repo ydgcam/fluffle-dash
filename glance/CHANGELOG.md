@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (2026-12-30)
+
+- The sessions panel shows five states: active (green), in a shell command (blue), `(held)` on you (red),
+  `(waiting)` (yellow, a guess that the last message asked something) and idle (grey). A new `for` column, left of
+  `age`, says how long the session has been in that state.
+- Inside a tk flow the state shows the skill and step, e.g. `start·7 plan` (needs tk 0.2.0).
+- The "need you" badge no longer counts idle tmux windows. It counts held sessions (inside tmux or not), held
+  fluffle requests, and what other people did on your PRs and the ones you review. Your own pushes and replies no
+  longer count.
+- On your PRs: others' comments, tasks, approvals and change requests. On PRs you review: those, plus updates.
+  Each need says what happened. The new `[needs] reviews` setting turns off the PRs you review.
+- `G` cleanup never removes a session that is held.
+- A session's ticket, worktree counts and cleanup follow the checkout fluffle resolves for it, not the newest path
+  it touched.
+- `glance doctor`'s "need you" check now looks for the `fluffle-hook notify` hook.
+- Needs fluffle 0.3.0. Run `fluffle setup` to add the hooks.
+
 ## 0.2.4 (2026-12-29)
 
 - Allow fluffle 0.2.

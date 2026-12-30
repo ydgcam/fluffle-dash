@@ -15,6 +15,18 @@ Every step stops at a checkpoint, and nothing is committed, pushed or posted wit
 
 If another skill of yours has the same name, the bare name runs yours; `/tk:start-ticket` (and so on) always reaches this plugin.
 
+## Breadcrumbs
+
+While a flow runs, its skill prints one-line breadcrumbs, so you can see where it is:
+
+```
+▸ tk start-ticket · 7 plan
+▸ tk start-ticket · held · approve the plan
+▸ tk start-ticket · done
+```
+
+Every reply in a flow starts with the current step. A `held` line comes last when the skill stops for your answer, and `done` ends the flow. [glance](../glance/README.md#session-states) reads them to show each session's step; nothing else depends on them. `wt-serve` prints none.
+
 ## Install
 
 `tk` depends on the `superpowers` plugin, which comes from the official marketplace. Add both marketplaces, then install:

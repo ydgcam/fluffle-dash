@@ -2,13 +2,13 @@
 
 Inside tmux, the window option @claude_state shows the session's state (fluffle.state's held, waiting, shell, working,
 or unset for idle); glance and claude-env's tmux status bar read it. bin/fluffle-hook sets every value but Stop's
-without Python: working on PostToolUse and UserPromptSubmit, shell on a Bash PreToolUse, held on a permission
-Notification, unset on SessionEnd. Stop's value comes from the turn's closing text, so it is set here (stop_state):
-held or waiting, or unset for a plain reply. A member's Stop marks, then waits; anyone else's Stop inside tmux reaches
-this module as `mark`, which only marks.
+without Python: working on PostToolUse and UserPromptSubmit, shell on a Bash PreToolUse, held on an input-needing
+Notification (a permission prompt, an elicitation, an agent asking for input), unset on SessionEnd. Stop's value comes
+from the turn's closing text, so it is set here (stop_state): held or waiting, or unset for a plain reply. A member's
+Stop marks, then waits; anyone else's Stop inside tmux reaches this module as `mark`, which only marks.
 
 Notification, SessionEnd and PreToolUse stop in bin/fluffle-hook and don't reach this module (their events are
-accepted and ignored here). There, for every session, Notification records a permission prompt in the held dir
+accepted and ignored here). There, for every session, an input-needing Notification is recorded in the held dir
 (compat.held_dir), and SessionEnd, Stop, PostToolUse and UserPromptSubmit remove that record.
 """
 import json

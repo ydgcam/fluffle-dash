@@ -5,7 +5,7 @@ Three steps, each skipped when it is already done:
 1. The on switch: ~/.config/fluffle/enabled (fluffle.paths.enabled).
 2. The hooks in Claude Code's settings.json: Stop runs `fluffle-hook stop` (the session waits for mail), and
    PostToolUse and UserPromptSubmit run `fluffle-hook drain` (collect anything waiting); Notification and
-   SessionEnd run `fluffle-hook notify` / `end` (record a permission prompt as held / clear it), and a Bash
+   SessionEnd run `fluffle-hook notify` / `end` (record an input-needing notification as held / clear it), and a Bash
    PreToolUse runs `fluffle-hook shell`. Inside tmux each also marks the session's window with its state. A hook
    already present under any path counts, so a hook installed elsewhere is never duplicated. The old file is backed
    up and the new one written in one step; a settings.json that doesn't parse is never touched.
@@ -33,7 +33,7 @@ HOOKS = (
     ("Stop", "stop", {"asyncRewake": True, "timeout": 7200}, {}),
     ("PostToolUse", "drain", {"timeout": 5}, {}),
     ("UserPromptSubmit", "drain", {"timeout": 5}, {}),
-    ("Notification", "notify", {"timeout": 5}, {}),  # records a permission prompt as held, for glance
+    ("Notification", "notify", {"timeout": 5}, {}),  # records an input-needing notification as held
     ("SessionEnd", "end", {"timeout": 5}, {}),  # clears that record
     ("PreToolUse", "shell", {"timeout": 5}, {"matcher": "Bash"}),  # marks the tmux window: a shell command runs
 )
