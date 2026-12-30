@@ -194,14 +194,14 @@ def needs_line(c, p) -> str:
 def test_needs_hook_from_fluffle_setup_is_ok(tmp_path):
     p, _ = probe(tmp_path)
     settings_file(tmp_path, {"Notification": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook notify"}]}]})
-    assert needs_line(cfg(), p) == "ok   needs you: fluffle-hook notify records permission prompts as held"
+    assert needs_line(cfg(), p) == "ok   needs you: fluffle-hook notify records input prompts as held"
 
 
 def test_needs_hook_claude_tmux_only_warns(tmp_path):
     p, _ = probe(tmp_path)
     command = "[ -x ~/bin/claude-tmux ] && ~/bin/claude-tmux set waiting || true"
     settings_file(tmp_path, {"Notification": [{"hooks": [{"type": "command", "command": command}]}]})
-    assert needs_line(cfg(), p) == ("warn needs you: permission prompts won't show as held: run `fluffle setup` "
+    assert needs_line(cfg(), p) == ("warn needs you: input prompts won't show as held: run `fluffle setup` "
                                     "(it adds `fluffle-hook notify`)")
 
 

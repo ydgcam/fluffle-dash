@@ -101,9 +101,11 @@ The sessions panel shows each interactive session's state, in colour, with its g
 |---|---|---|
 | `active`, or a tk step | green | it is working |
 | `shell <command>` | blue | it is running a shell command |
-| `(held) …` | red | it is certainly stopped on you: a permission prompt or other input request, a question or plan approval, or a tk checkpoint |
+| `(held) …` | red | it is stopped on you: a permission or other input prompt on a tool call, a question or plan approval, or a tk checkpoint |
 | `(waiting)` | yellow | it stopped, and its last message reads like a question. A guess that errs towards showing |
 | `idle` | grey | it stopped, and asked nothing |
+
+Approving a prompt fires no hook, so a session stays `(held)` (and its tmux mark `held`) until the approved tool call finishes: a long command shows red for its whole run. An input prompt with no unfinished tool call behind it (possible for an agent asking for input) marks only the tmux window, not glance's row.
 
 The `for` column, left of `age`, is how long the session has been in that state: since its turn started while active or in a shell, and since it began waiting when held or waiting. It is blank for background sessions, which show the state `claude agents` lists, and `—` when idle. `>2h` means at least that long: the turn's start is further back than glance reads.
 
@@ -115,7 +117,7 @@ States come from each session's transcript, so restarting glance doesn't reset t
 
 The key bar's `● N need you · !` counts, and `!` lists:
 
-- held sessions (not waiting or idle ones). `enter` goes to the session's tmux window;
+- held sessions (not waiting or idle ones). `enter` goes to the session's tmux window (outside tmux, or if no window is found, it only says so);
 - fluffle requests held for your approval;
 - on your PRs, other people's comments, tasks, approvals and change requests;
 - on PRs you review, the same, plus updates such as new pushes.
