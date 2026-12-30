@@ -6,6 +6,7 @@ import pytest
 
 from fluffle.client import DaemonError, NotRunning
 from fluffle.switchboard import Switchboard
+from fluffle.worksite import Worksite
 
 
 def msg(i, sender="s1", recipient="s2", kind="request", body="run tests", state="held", fluffle_id=1):
@@ -110,13 +111,20 @@ async def test_edit_sends_new_body_and_empty_cancels():
     assert fake.ops == [{"op": "decide", "msg_id": 7, "action": "edit", "body": "new body\n"}]
 
 
+def by_cwd(branch):
+    """A worksite resolver whose branch is `branch(launch cwd)`, as a stand-in for fluffle.worksite.Resolver."""
+    def resolve(sid, launch_cwd, name):
+        return Worksite(None, None, branch(launch_cwd or ""), None, "launch")
+    return resolve
+
+
 def branches(cwd):
     return {"/tmp/loose": "main"}.get(cwd)
 
 
 async def test_invite_lists_only_uninvited_sessions():
     fake = Fake()
-    app = Switchboard(call=fake, branch=branches)
+    app = Switchboard(call=fake, resolver=by_cwd(branches))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("i")
@@ -136,7 +144,7 @@ async def test_invite_lists_only_uninvited_sessions():
 
 async def test_invite_name_can_be_edited_or_cancelled():
     fake = Fake()
-    app = Switchboard(call=fake, branch=branches)
+    app = Switchboard(call=fake, resolver=by_cwd(branches))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("i", "enter")
@@ -160,7 +168,7 @@ async def test_invite_picker_shows_home_relative_cwd_and_age(monkeypatch):
     fake = Fake()
     fake.state["sessions"].append(dict(sess("s8", "app-3c", cwd="/Users/someone/code/app"),
                                        startedAt=str(int((time.time() - 7200) * 1000))))
-    app = Switchboard(call=fake, branch=lambda cwd: None)
+    app = Switchboard(call=fake, resolver=by_cwd(lambda cwd: None))
     async with app.run_test(size=(160, 40)) as pilot:
         await pilot.pause()
         await pilot.press("i")
@@ -179,7 +187,7 @@ async def test_invite_survives_branch_lookup_error():
     def boom(cwd):
         raise OSError("git exploded")
     fake = Fake()
-    app = Switchboard(call=fake, branch=boom)
+    app = Switchboard(call=fake, resolver=by_cwd(boom))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("i", "enter")
@@ -203,7 +211,7 @@ async def test_unassigned_pane_lists_orphans():
 async def test_unassigned_pane_lists_a_session_with_two_pids_once():
     st = base_state()
     st["sessions"].append(dict(sess("s9", "loose", "idle", "/tmp/loose"), pid=2))
-    app = Switchboard(call=Fake(st), branch=branches)
+    app = Switchboard(call=Fake(st), resolver=by_cwd(branches))
     async with app.run_test() as pilot:
         await pilot.pause()
         await app.poll()
@@ -219,7 +227,7 @@ async def test_unassigned_row_is_two_lines_with_branch_looked_up_off_the_ui_loop
         threads.append(threading.current_thread())
         return branches(cwd)
 
-    app = Switchboard(call=Fake(), branch=branch)
+    app = Switchboard(call=Fake(), resolver=by_cwd(branch))
     async with app.run_test() as pilot:
         await pilot.pause()
         await app.workers.wait_for_complete()
@@ -232,16 +240,16 @@ async def test_unassigned_row_is_two_lines_with_branch_looked_up_off_the_ui_loop
     assert threads[0] is not threading.main_thread()
 
 
-async def test_unassigned_branch_is_refreshed_after_a_minute(monkeypatch):
+async def test_unassigned_branch_is_refreshed_every_five_seconds(monkeypatch):
     current = ["main"]
-    app = Switchboard(call=Fake(), branch=lambda cwd: current[0])
+    app = Switchboard(call=Fake(), resolver=by_cwd(lambda cwd: current[0]))
     now = [1000.0]
     monkeypatch.setattr(app, "_clock", lambda: now[0])
     async with app.run_test() as pilot:
         await pilot.pause()
         await app.workers.wait_for_complete()
         current[0] = "feature"
-        now[0] += 59
+        now[0] += 4
         await app.poll()
         await app.workers.wait_for_complete()
         assert "⎇ main" in text_of(app, "#unassigned")
@@ -251,11 +259,87 @@ async def test_unassigned_branch_is_refreshed_after_a_minute(monkeypatch):
         assert "⎇ feature" in text_of(app, "#unassigned")
 
 
+async def test_unassigned_branch_is_cached_per_session_not_per_directory():
+    st = base_state()
+    st["sessions"].append(sess("s8", "other", "idle", "/tmp/loose"))
+    asked = []
+
+    def resolve(sid, launch_cwd, name):
+        asked.append((sid, launch_cwd, name))
+        return Worksite(None, None, {"s9": "ABC-1-cart", "s8": "ABC-2-fix"}[sid], None, "work")
+
+    app = Switchboard(call=Fake(st), resolver=resolve)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        rows = text_of(app, "#unassigned")
+        assert "⎇ ABC-1-cart" in rows and "⎇ ABC-2-fix" in rows
+    assert sorted(asked) == [("s8", "/tmp/loose", "other"), ("s9", "/tmp/loose", "loose")]
+
+
+async def test_unassigned_branch_lookup_forgets_sessions_that_are_gone():
+    class Resolver:
+        def __init__(self):
+            self.kept = []
+
+        def __call__(self, sid, launch_cwd, name):
+            return Worksite(None, None, "main", None, "launch")
+
+        def keep(self, sids):
+            self.kept.append(set(sids))
+
+    resolver = Resolver()
+    app = Switchboard(call=Fake(), resolver=resolver)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        app._branches["gone"] = ("old", 0.0)
+        app._branches["s9"] = ("main", -100.0)  # stale: resolved again on the next poll
+        await app.poll()
+        await app.workers.wait_for_complete()
+    assert resolver.kept and resolver.kept[-1] == {"s1", "s2", "s9"}
+    assert "gone" not in app._branches and "s9" in app._branches
+
+
+async def test_unassigned_pane_shows_the_branch_of_where_a_session_works_now(tmp_path):
+    """Launched in the main clone (on ABC-1), editing in ABC-2's worktree: the pane shows ABC-2's branch."""
+    import json
+    import os
+    import subprocess
+
+    from fluffle.worksite import Resolver
+
+    def git(*args, cwd):
+        subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=T", *args], cwd=cwd, check=True,
+                       capture_output=True)
+
+    main, wt = tmp_path / "app", tmp_path / "app-wt"
+    main.mkdir()
+    git("init", "-q", "-b", "ABC-1-cart", cwd=main)
+    git("commit", "-q", "--allow-empty", "-m", "init", cwd=main)
+    git("worktree", "add", "-q", "-b", "ABC-2-fix", str(wt), cwd=main)
+    main, wt = os.path.realpath(main), os.path.realpath(wt)
+    edit = {"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": wt + "/src/a.py"}}
+    t = tmp_path / "cfg" / "projects" / "-app" / "s9.jsonl"
+    t.parent.mkdir(parents=True)
+    t.write_text(json.dumps({"type": "assistant", "cwd": main, "timestamp": "2026-12-20T10:00:00Z",
+                             "message": {"content": [edit]}}) + "\n")
+    st = base_state()
+    st["sessions"][2] = sess("s9", "loose", "idle", main)
+    app = Switchboard(call=Fake(st), resolver=Resolver({"CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}))
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "⎇ ABC-2-fix" in text_of(app, "#unassigned")
+
+
 async def test_unassigned_row_clips_long_values_to_the_pane():
     st = base_state()
     st["sessions"][2] = dict(sess("s9", "n" * 40, "idle", "/tmp/" + "d" * 60),
                              startedAt=(time.time() - 45 * 86400) * 1000)
-    app = Switchboard(call=Fake(st), branch=lambda cwd: "b" * 40)
+    app = Switchboard(call=Fake(st), resolver=by_cwd(lambda cwd: "b" * 40))
     async with app.run_test() as pilot:
         await pilot.pause()
         await app.workers.wait_for_complete()
@@ -325,7 +409,7 @@ async def test_unassigned_pane_gives_up_focus_when_the_list_goes_stale():
 
 async def test_enter_on_unassigned_picks_fluffle_then_name_then_invites():
     fake = Fake()
-    app = Switchboard(call=fake, branch=branches)
+    app = Switchboard(call=fake, resolver=by_cwd(branches))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("u", "enter")
@@ -342,7 +426,7 @@ async def test_enter_on_unassigned_picks_fluffle_then_name_then_invites():
 
 async def test_unassigned_escape_at_either_modal_does_nothing():
     fake = Fake()
-    app = Switchboard(call=fake, branch=branches)
+    app = Switchboard(call=fake, resolver=by_cwd(branches))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("u", "enter")
@@ -376,7 +460,7 @@ async def test_unassigned_with_no_fluffles_says_how_to_make_one(monkeypatch):
 
 async def test_existing_invite_key_unchanged():
     fake = Fake()
-    app = Switchboard(call=fake, branch=branches)
+    app = Switchboard(call=fake, resolver=by_cwd(branches))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("i", "enter")
@@ -867,7 +951,7 @@ def away_state(resumed=True, lookalike=False):
 
 
 async def test_away_member_shows_resumed_hint():
-    app = Switchboard(call=Fake(away_state()), branch=lambda cwd: None)
+    app = Switchboard(call=Fake(away_state()), resolver=by_cwd(lambda cwd: None))
     async with app.run_test() as pilot:
         await pilot.pause()
         line = text_of(app, "#members").splitlines()[1]
@@ -875,14 +959,14 @@ async def test_away_member_shows_resumed_hint():
 
 
 async def test_away_member_shows_lookalike_hint():
-    app = Switchboard(call=Fake(away_state(resumed=False, lookalike=True)), branch=lambda cwd: None)
+    app = Switchboard(call=Fake(away_state(resumed=False, lookalike=True)), resolver=by_cwd(lambda cwd: None))
     async with app.run_test() as pilot:
         await pilot.pause()
         assert "looks like it, rejoin? [j]" in text_of(app, "#members").splitlines()[1]
 
 
 async def test_away_member_without_candidates_has_no_hint():
-    app = Switchboard(call=Fake(away_state(resumed=False)), branch=lambda cwd: None)
+    app = Switchboard(call=Fake(away_state(resumed=False)), resolver=by_cwd(lambda cwd: None))
     async with app.run_test() as pilot:
         await pilot.pause()
         line = text_of(app, "#members").splitlines()[1]
@@ -891,7 +975,7 @@ async def test_away_member_without_candidates_has_no_hint():
 
 async def test_rejoin_picker_lists_cancel_then_resumed_then_lookalikes():
     fake = Fake(away_state(lookalike=True))
-    app = Switchboard(call=fake, branch=lambda cwd: "main")
+    app = Switchboard(call=fake, resolver=by_cwd(lambda cwd: "main"))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("m", "down", "j")
@@ -908,7 +992,7 @@ async def test_rejoin_picker_lists_cancel_then_resumed_then_lookalikes():
 
 async def test_rejoin_key_ignores_present_members_and_cancel():
     fake = Fake(away_state())
-    app = Switchboard(call=fake, branch=lambda cwd: None)
+    app = Switchboard(call=fake, resolver=by_cwd(lambda cwd: None))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("m", "j")  # peek is present
@@ -1219,7 +1303,7 @@ def test_thread_cycles_are_not_hidden():
 async def test_nameless_session_shown_as_unnamed_in_invite_and_rejoin():
     st = base_state()
     st["sessions"].append(dict(sess("s8", None, "idle", "/tmp/anon")))
-    async with Switchboard(call=Fake(st), branch=lambda c: None).run_test() as pilot:
+    async with Switchboard(call=Fake(st), resolver=by_cwd(lambda c: None)).run_test() as pilot:
         await pilot.pause()
         await pilot.press("i")
         await pilot.pause()
@@ -1229,7 +1313,7 @@ async def test_nameless_session_shown_as_unnamed_in_invite_and_rejoin():
     for s in st2["sessions"]:
         if s["sessionId"] == "s7":
             s["name"] = None
-    async with Switchboard(call=Fake(st2), branch=lambda c: None).run_test() as pilot:
+    async with Switchboard(call=Fake(st2), resolver=by_cwd(lambda c: None)).run_test() as pilot:
         await pilot.pause()
         await pilot.press("m", "down", "j")
         await pilot.pause()
@@ -1241,7 +1325,7 @@ async def test_invite_skips_sessions_without_pid():
     st = base_state()
     st["sessions"].append(dict(sess("s8", "bg", "idle", "/tmp/bg"), pid=None))
     st["sessions"].append({k: v for k, v in sess("s6", "nopid", "idle", "/tmp/np").items() if k != "pid"})
-    async with Switchboard(call=Fake(st), branch=lambda c: None).run_test() as pilot:
+    async with Switchboard(call=Fake(st), resolver=by_cwd(lambda c: None)).run_test() as pilot:
         await pilot.pause()
         await pilot.press("i")
         await pilot.pause()
@@ -1328,7 +1412,7 @@ async def test_spawn_picks_mode_then_place_then_name(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "personal/toys").mkdir(parents=True)
     sp = FakeSpawner()
-    app = Switchboard(call=Fake(), branch=branches, spawner=lambda call: sp, modes=spawn_modes(tmp_path))
+    app = Switchboard(call=Fake(), resolver=by_cwd(branches), spawner=lambda call: sp, modes=spawn_modes(tmp_path))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("S")
@@ -1362,7 +1446,7 @@ async def test_spawn_picks_mode_then_place_then_name(tmp_path, monkeypatch):
 async def test_spawn_without_modes_offers_the_home_default(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     sp = FakeSpawner()
-    app = Switchboard(call=Fake(), branch=branches, spawner=lambda call: sp)
+    app = Switchboard(call=Fake(), resolver=by_cwd(branches), spawner=lambda call: sp)
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("S")
@@ -1378,7 +1462,7 @@ async def test_spawn_can_skip_the_briefing(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "personal").mkdir()
     sp = FakeSpawner()
-    app = Switchboard(call=Fake(), branch=branches, spawner=lambda call: sp, modes=spawn_modes(tmp_path))
+    app = Switchboard(call=Fake(), resolver=by_cwd(branches), spawner=lambda call: sp, modes=spawn_modes(tmp_path))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("S", "down", "enter")
@@ -1399,7 +1483,7 @@ async def test_spawn_escape_at_the_starter_prompt_cancels(tmp_path, monkeypatch)
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "personal").mkdir()
     sp = FakeSpawner()
-    app = Switchboard(call=Fake(), branch=branches, spawner=lambda call: sp, modes=spawn_modes(tmp_path))
+    app = Switchboard(call=Fake(), resolver=by_cwd(branches), spawner=lambda call: sp, modes=spawn_modes(tmp_path))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("S", "down", "enter")
@@ -1417,7 +1501,7 @@ async def test_spawn_cancel_and_bad_dir_spawn_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "build").mkdir()
     sp = FakeSpawner()
-    app = Switchboard(call=Fake(), branch=branches, spawner=lambda call: sp, modes=spawn_modes(tmp_path))
+    app = Switchboard(call=Fake(), resolver=by_cwd(branches), spawner=lambda call: sp, modes=spawn_modes(tmp_path))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("S", "enter")
@@ -1457,7 +1541,7 @@ async def test_U_opens_modal_and_A_still_approves_always(monkeypatch):
     monkeypatch.setattr(orphans, "collect", _fake_collect(calls))
     monkeypatch.setattr(orphans, "topic_tags", lambda *a, **k: (_ for _ in ()).throw(AssertionError("model ran")))
     fake = Fake()
-    app = Switchboard(call=fake, branch=branches)
+    app = Switchboard(call=fake, resolver=by_cwd(branches))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("U")
@@ -1479,11 +1563,11 @@ async def test_U_accept_invites_with_the_cached_branch_name(monkeypatch):
     monkeypatch.setenv("FLUFFLE_ORPHANS_MODEL", "off")
     monkeypatch.setattr(orphans, "collect", _fake_collect([]))
     fake = Fake()
-    app = Switchboard(call=fake, branch=branches)
+    app = Switchboard(call=fake, resolver=by_cwd(branches))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.pause()  # the unassigned pane has cached /tmp/loose's branch
-        app._branch = lambda cwd: (_ for _ in ()).throw(AssertionError("git on accept"))
+        app._resolver = lambda *a: (_ for _ in ()).throw(AssertionError("resolved on accept"))
         await pilot.press("U")
         await pilot.pause()
         await pilot.press("enter")

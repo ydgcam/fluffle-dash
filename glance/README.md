@@ -11,7 +11,7 @@ An always-on terminal dashboard for a developer's day, built for a tmux pane nex
 | 5 | worktrees | your local repos and worktrees: branch, dirty state, ahead/behind |
 | 6 | containers | Docker and Podman containers and compose stacks, with disk use |
 
-Rows are linked by the ticket key in their branch name: select a sprint issue and its worktree, PR, sessions and wt-serve container are marked in the other panels. The key bar shows what needs you: sessions waiting at a prompt, fluffle requests held for your approval, and news on your PRs.
+Rows are linked by the ticket key in their branch name. A session goes by where it works now, not the directory it launched in (usually the repo's main clone, on some other ticket's branch): the checkout its edits, commits and test runs point at, else the ticket it was started for, re-read on every refresh. Select a sprint issue and its worktree, PR, sessions and wt-serve container are marked in the other panels. The key bar shows what needs you: sessions waiting at a prompt, fluffle requests held for your approval, and news on your PRs.
 
 From any row, glance can start a Claude session on it in a new tmux pane. For example, `t` on a sprint issue runs `/start-ticket KEY`. Every launch, Jira write and git action asks you to confirm first.
 

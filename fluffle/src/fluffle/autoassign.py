@@ -90,8 +90,9 @@ class Row:
 class AutoAssign(ModalScreen):
     """Review proposed fluffles for unassigned sessions. `mutate` sends a daemon op and returns its reply, or None
     once it has posted the error; `refine` returns topical proposals, or None when tagging failed; no `refine` means
-    the model is off. `branch_of` gives a directory's cached branch, if any, without blocking. `down` says whether
-    fluffled has been found not running, which ends a `Y` pass at its first failure."""
+    the model is off. `branch_of` gives a session's cached branch (of where it works now, by session id), if any,
+    without blocking. `down` says whether fluffled has been found not running, which ends a `Y` pass at its first
+    failure."""
     DEFAULT_CSS = """
     AutoAssign { align: center middle; }
     AutoAssign > Label, AutoAssign > Static, AutoAssign > OptionList { width: 90%; }
@@ -103,7 +104,7 @@ class AutoAssign(ModalScreen):
     def __init__(self, proposals: list[Proposal], view: View, digests: dict[str, Digest],
                  mutate: Callable[[dict], Awaitable[dict | None]],
                  refine: Callable[[], Awaitable[list[Proposal] | None]] | None,
-                 branch_of: Callable[[str], str | None] = lambda cwd: None,
+                 branch_of: Callable[[str], str | None] = lambda sid: None,
                  down: Callable[[], bool] = lambda: False):
         super().__init__()
         self._rows = [Row(p) for p in proposals]
@@ -218,9 +219,12 @@ class AutoAssign(ModalScreen):
             return None
 
     def _member_name(self, sid: str) -> str:
+        """`<launch dir>@<branch>`, the branch being that of where the session works now: the cached one, else its
+        digest's (both from fluffle.worksite)."""
         session = self._session(sid)
-        cwd = str(session.get("cwd") or "")
-        return naming.default_name(session, self._branch_of(cwd) if cwd else None) or sid[:8]
+        digest = self._digests.get(sid)
+        branch = self._branch_of(sid) or (digest.branch if digest else None)
+        return naming.default_name(session, branch) or sid[:8]
 
     async def _fluffle_for(self, p: Proposal) -> int | None:
         """The fluffle `p` goes to; for a new one, made on its group's first accept and reused after that."""

@@ -3,9 +3,9 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from pathlib import Path
 
 from fluffle import client, compat
+from fluffle.worksite import Resolver, Worksite
 from glance.run import Runner, run
 from glance.snapshot import SourceError
 
@@ -22,8 +22,9 @@ class Session:
     started_at: float | None
     pid: int | None
     agent_id: str = ""  # `claude agents` short id ("id"); what `claude attach` / `claude stop` take
-    work_cwd: str | None = None  # where its shell is now (its transcript's latest cwd); `cwd` is where it launched
-    work_paths: tuple[str, ...] = ()  # what its recent tool calls aimed at and where its shell moved, newest first
+    # Where it works now: its checkout, that checkout's live branch and its ticket key (fluffle.worksite); `cwd` is
+    # only where it launched. None until resolved.
+    worksite: Worksite | None = None
 
 
 @dataclass(frozen=True)
@@ -92,52 +93,29 @@ def _fluffle_note(e: client.DaemonError) -> str:
     return "fluffle: " + msg[:80]
 
 
-class WorkDirs:
-    """Where each session works now (compat.work_trail of its transcript's tail); a transcript is re-read only when it
-    changed."""
+Resolve = Callable[[str, str | None, str | None], Worksite]  # (session id, launch cwd, name) -> worksite
 
-    def __init__(self, env=None):
-        self._env = env
-        self._cache: dict[str, tuple[Path, tuple[int, int], compat.Trail]] = {}
-
-    def __call__(self, sid: str) -> compat.Trail | None:
-        hit = self._cache.get(sid)
-        path = hit[0] if hit else compat.transcript_path(sid, self._env)
-        if path is None:
-            return None
-        try:
-            st = path.stat()
-        except OSError:
-            self._cache.pop(sid, None)
-            return None
-        stamp = (st.st_mtime_ns, st.st_size)
-        if hit and hit[1] == stamp:
-            return hit[2]
-        trail = compat.work_trail(path)
-        self._cache[sid] = (path, stamp, trail)
-        return trail
-
-    def keep(self, sids: set[str]) -> None:
-        """Forget sessions that are gone."""
-        for sid in self._cache.keys() - sids:
-            del self._cache[sid]
+_RESOLVER = Resolver()
 
 
-_WORK_DIRS = WorkDirs()
+def _with_worksites(sessions: list[Session], resolver: Resolve) -> list[Session]:
+    """Each session with where it works now, re-resolved (branches read live) on every fetch."""
+    keep = getattr(resolver, "keep", None)
+    if keep is not None:
+        keep({s.session_id for s in sessions})
+    return [replace(s, worksite=_resolve_one(resolver, s)) for s in sessions]
 
 
-def _with_work_dirs(sessions: list[Session], work_dir: Callable[[str], compat.Trail | None]) -> list[Session]:
-    if isinstance(work_dir, WorkDirs):
-        work_dir.keep({s.session_id for s in sessions})
-    out = []
-    for s in sessions:
-        trail = work_dir(s.session_id)
-        out.append(replace(s, work_cwd=trail.cwd, work_paths=trail.paths) if trail else s)
-    return out
+def _resolve_one(resolver: Resolve, s: Session) -> Worksite | None:
+    """`s`'s worksite, or None when resolving it fails: one odd transcript must not take down the whole panel."""
+    try:
+        return resolver(s.session_id, s.cwd or None, s.name or None)
+    except Exception:
+        return None
 
 
 async def fetch_sessions(runner: Runner = run, roster_call: Callable[[], dict] | None = None,
-                         work_dir: Callable[[str], compat.Trail | None] = _WORK_DIRS) -> SessionsView:
+                         resolver: Resolve = _RESOLVER) -> SessionsView:
     """List sessions via the claude CLI, with where each works now, labelled from the fluffled roster."""
     if roster_call is None:
         def roster_call() -> dict:
@@ -151,7 +129,7 @@ async def fetch_sessions(runner: Runner = run, roster_call: Callable[[], dict] |
     if done.rc != 0:
         detail = done.stderr.strip().splitlines()[:1]
         raise SourceError("claude agents: " + (detail[0] if detail else f"exit {done.rc}"))
-    sessions = await asyncio.to_thread(_with_work_dirs, parse_agents(done.stdout), work_dir)
+    sessions = await asyncio.to_thread(_with_worksites, parse_agents(done.stdout), resolver)
     roster, note = None, None
     try:
         roster = parse_roster(await asyncio.to_thread(roster_call))

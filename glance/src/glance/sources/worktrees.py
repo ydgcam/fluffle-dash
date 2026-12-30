@@ -243,25 +243,40 @@ def worktree_for(path: str, worktree_paths: Iterable[str]) -> str | None:
     return best
 
 
-def _in_notes(path: str, tree: str) -> bool:
-    """Whether `path` sits in its worktree's own `.claude/` (specs and notes, kept in the main clone for every ticket)."""
-    return os.path.relpath(os.path.normpath(path), tree).split(os.sep)[0] == ".claude"
+def real_worktrees(worktree_paths: Iterable[str]) -> dict[str, str]:
+    """Each listed worktree path, normalized, mapped to its real path. Build it once per refresh and pass it to
+    session_tree for every session, rather than resolving symlinks per session."""
+    return {os.path.normpath(tree): os.path.realpath(tree) for tree in worktree_paths}
 
 
-def session_tree(session: Session, worktree_paths: Iterable[str]) -> str | None:
-    """The worktree (normalized) a session works in now, or None.
+def _real_worktree_for(path: str, real: dict[str, str]) -> str | None:
+    """worktree_for, comparing real paths on both sides (a worksite's tree is a real path; a worktree may be listed
+    through a symlink); the deepest match is returned normalized as listed. `real` is from real_worktrees."""
+    target = os.path.realpath(path)
+    best = None
+    for norm, tree in real.items():
+        if target == tree or target.startswith(tree.rstrip(os.sep) + os.sep):
+            if best is None or len(tree) > len(real[best]):
+                best = norm
+    return best
 
-    The newest of its `work_paths` that lands in a worktree, outside that worktree's `.claude/`; else the worktree of
-    its shell's cwd (or launch directory). Its shell can stay in the main clone while its tool calls work in a sibling
-    worktree, since Claude Code resets `cd` outside the session's working directories.
+
+def session_tree(session: Session, worktree_paths: Iterable[str], real: dict[str, str] | None = None) -> str | None:
+    """The worktree (normalized as listed, deepest) holding the checkout a session works in now (its worksite's tree,
+    compared by real path), or None.
+
+    A session with nothing resolved (no worksite yet, or one from no evidence at all) falls back to its launch
+    directory. A session with a worksite but no tree (a declared ticket with no checkout on it yet) is in none: its
+    launch directory is the main clone, which sits on some other ticket's branch. `real` is real_worktrees of
+    `worktree_paths`, when the caller has built it already.
     """
     trees = list(worktree_paths)
-    for path in session.work_paths:
-        hit = worktree_for(path, trees)
-        if hit is not None and not _in_notes(path, hit):
-            return hit
-    where = session.work_cwd or session.cwd
-    return worktree_for(where, trees) if where else None
+    site = session.worksite
+    if site is not None and site.tree:
+        return _real_worktree_for(site.tree, real if real is not None else real_worktrees(trees))
+    if site is None or site.source == "none":
+        return worktree_for(session.cwd, trees) if session.cwd else None
+    return None
 
 
 def session_counts(repos: list[RepoTrees], sessions: list[Session]) -> dict[str, int]:
@@ -271,9 +286,10 @@ def session_counts(repos: list[RepoTrees], sessions: list[Session]) -> dict[str,
         for repo in repos
         for row in repo.rows
     }
+    real = real_worktrees(trees)
     counts: dict[str, int] = {}
     for s in sessions:
-        best = session_tree(s, trees)
+        best = session_tree(s, trees, real)
         if best is not None:
             key = trees[best]
             counts[key] = counts.get(key, 0) + 1

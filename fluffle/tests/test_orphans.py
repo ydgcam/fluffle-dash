@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from fluffle import framing, naming, orphans
+from fluffle import framing, naming, orphans, worksite
+from fluffle.worksite import Worksite
 
 FIX = Path(__file__).parent / "fixtures" / "compat"
 SID = "11111111-1111-4111-8111-111111111111"
@@ -43,6 +44,22 @@ def _reads(*paths):
     content = [{"type": "tool_use", "id": str(i), "name": "Read", "input": {"file_path": str(p)}}
                for i, p in enumerate(paths)]
     return json.dumps({"type": "assistant", "cwd": "/work/app", "message": {"content": content}}) + "\n"
+
+
+def _site(*, tree=None, main=None, branch=None, key=None, source="work"):
+    """A resolver that always answers this Worksite, and records what it was asked."""
+    asked = []
+
+    def resolver(sid, launch_cwd, name):
+        asked.append((sid, launch_cwd, name))
+        return Worksite(tree, main, branch, key, source)
+    resolver.asked = asked
+    return resolver
+
+
+def _git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
 
 
 def _digest(**over):
@@ -102,11 +119,13 @@ def test_sessions_fresh_needs_a_recent_listing(age, fresh):
     assert orphans.view_from_state({"sessions_age": age}).sessions_fresh is fresh
 
 
-def test_digest_reads_transcript_and_git(tmp_path):
+def test_digest_reads_transcript_and_worksite(tmp_path):
     env = _transcript(tmp_path, (FIX / "claude-transcript-orphan.jsonl").read_text())
-    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: "feat/ABC-12-x", env=env)
+    resolver = _site(tree="/work/app", main="/work/app", branch="feat/ABC-12-x", key="ABC-12")
+    d = orphans.digest(_row(SID), resolver=resolver, git_root=lambda cwd: pytest.fail("git without need"), env=env)
+    assert resolver.asked == [(SID, "/work/app", f"n-{SID}")]
     assert (d.sid, d.name, d.cwd, d.status) == (SID, f"n-{SID}", "/work/app", "idle")
-    assert (d.repo, d.branch) == ("app", "feat/ABC-12-x")
+    assert (d.repo, d.branch, d.tree) == ("app", "feat/ABC-12-x", "/work/app")
     assert d.tickets == ("ABC-12",)
     assert d.prompts[0] == "Fix the cart total for ABC-12"
     assert d.actions[0] == "Edit /work/app/src/a.py"
@@ -115,8 +134,8 @@ def test_digest_reads_transcript_and_git(tmp_path):
 
 def test_digest_degrades_without_transcript_or_repo(tmp_path):
     env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
-    d = orphans.digest(_row(SID), git_root=lambda cwd: None, branch=lambda cwd: None, env=env)
-    assert (d.repo, d.branch) == (None, None)
+    d = orphans.digest(_row(SID), git_root=lambda cwd: None, env=env)
+    assert (d.repo, d.branch, d.tree) == (None, None, None)
     assert d.prompts == d.actions == d.paths == d.tickets == ()
 
 
@@ -124,7 +143,7 @@ def test_digest_never_raises(tmp_path):
     def boom(cwd):
         raise RuntimeError("boom")
 
-    d = orphans.digest({"sessionId": SID}, git_root=boom, branch=boom, env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    d = orphans.digest({"sessionId": SID}, git_root=boom, resolver=boom, env={"CLAUDE_CONFIG_DIR": str(tmp_path)})
     assert (d.sid, d.name, d.cwd, d.status, d.repo, d.branch) == (SID, "", "", "", None, None)
 
 
@@ -139,10 +158,16 @@ def test_structural_tags_weights_and_generic_dirs():
     assert orphans.structural_tags(_digest(cwd=str(Path.home()))) == {}
 
 
+def test_dir_tag_comes_from_the_worksite_tree_else_the_launch_dir():
+    d = _digest(cwd="/work/app", tree="/work/app-ABC-2")
+    assert orphans.structural_tags(d, home="/home/u") == {"dir:app-abc-2": 1.0}
+    assert orphans.structural_tags(_digest(cwd="/work/app", tree=None), home="/home/u") == {"dir:app": 1.0}
+
+
 def test_path_tags_use_top_level_dir_under_repo(tmp_path):
     env = _transcript(tmp_path, _reads("/work/app/src/a.py", "/work/app/tests/b.py", "/work/other/lib/c.py",
                                        "/work/app-old/docs/d.md", "/work/app/README.md", "/work/app/../x/y.py"))
-    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
+    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", env=env)
     tags = orphans.structural_tags(d, home="/home/u")
     assert {k: v for k, v in tags.items() if k.startswith("path:")} == {"path:src": 1.0, "path:tests": 1.0}
 
@@ -150,7 +175,7 @@ def test_path_tags_use_top_level_dir_under_repo(tmp_path):
 def test_paths_keep_the_most_frequent_eight_dirs(tmp_path):
     files = [f"/work/app/d{i}/f.py" for i in range(10)] + ["/work/app/d9/g.py"]
     env = _transcript(tmp_path, _reads(*files))
-    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
+    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", env=env)
     assert len(d.paths) == 8 and d.paths[0] == "d9"
 
 
@@ -187,7 +212,7 @@ def test_repo_root_is_none_outside_a_repo(tmp_path, monkeypatch):
 def test_path_tags_skip_dot_claude_including_removed_worktrees(tmp_path):
     env = _transcript(tmp_path, _reads("/work/app/.claude/worktrees/gone/src/a.py", "/work/app/.claude/docs/d.md",
                                        "/work/app/src/b.py"))
-    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
+    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", env=env)
     assert d.paths == ("src",)
 
 
@@ -206,7 +231,7 @@ def test_one_bad_path_keeps_the_good_ones(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_text", read_text)
     env = _transcript(tmp_path, _reads(repo / "src" / "a.py", f"{repo}/bad\0dir/x.py", repo / "locked" / "b.py",
                                        repo / "tests" / "c.py"))
-    d = orphans.digest(_row(SID), git_root=lambda cwd: str(repo), branch=lambda cwd: None, env=env)
+    d = orphans.digest(_row(SID), git_root=lambda cwd: str(repo), env=env)
     assert sorted(d.paths) == ["locked", "src", "tests"]
 
 
@@ -224,32 +249,71 @@ def test_repo_root_is_none_for_a_nul_cwd():
     assert orphans.repo_root("/work/\0app") is None
 
 
-def test_tickets_come_from_paths_too_in_first_seen_order(tmp_path):
+def test_tickets_are_the_worksite_key_then_name_and_prompts_never_touched_paths(tmp_path):
     prompt = json.dumps({"type": "user", "message": {"content": "Carry ABC-2 over from ABC-1"}}) + "\n"
-    env = _transcript(tmp_path, prompt + _reads("/work/app/.claude/worktrees/ABC-3-fix/a.py", "/work/app/src/ABC-1/b.md"))
-    d = orphans.digest(_row(SID, name="ABC-1"), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
-    assert d.tickets == ("ABC-1", "ABC-2", "ABC-3")
+    env = _transcript(tmp_path, prompt + _reads("/work/app/.claude/worktrees/ABC-3-fix/a.py", "/work/app/src/ABC-4/b.md"))
+    d = orphans.digest(_row(SID, name="ABC-1"), resolver=_site(key="ABC-5"), git_root=lambda cwd: "/work/app", env=env)
+    assert d.tickets == ("ABC-5", "ABC-1", "ABC-2")
     assert d.paths == ("src",)
+    d = orphans.digest(_row(SID, name="ABC-1"), resolver=_site(), git_root=lambda cwd: "/work/app", env=env)
+    assert d.tickets == ("ABC-1", "ABC-2")
+
+
+def test_repo_and_path_tags_use_the_worksite_main_clone(tmp_path):
+    env = _transcript(tmp_path, _reads("/work/app/src/a.py", "/work/shop/lib/b.py"))
+    d = orphans.digest(_row(SID), resolver=_site(tree="/work/shop-wt", main="/work/shop", branch="b"),
+                       git_root=lambda cwd: pytest.fail("git without need"), env=env)
+    assert (d.repo, d.branch, d.paths) == ("shop", "b", ("lib",))
+    d = orphans.digest(_row(SID), resolver=_site(), git_root=lambda cwd: "/work/app", env=env)  # no main: launch dir's
+    assert (d.repo, d.branch, d.paths) == ("app", None, ("src",))
+
+
+def test_digest_of_a_session_launched_in_the_main_clone_working_in_a_worktree(tmp_path):
+    """start-ticket: launched in the main clone (on ABC-1), editing in ABC-2's worktree. Everything says ABC-2."""
+    root = tmp_path.resolve()
+    main, wt = root / "app", root / "app-ABC-2"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "ABC-1-cart")
+    _git(main, "commit", "-q", "--allow-empty", "-m", "init")
+    _git(main, "worktree", "add", "-q", "-b", "ABC-2-fix", str(wt))
+    edit = {"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": str(wt / "src" / "a.py")}}
+    spec = {"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": str(main / "docs" / "ABC-3.md")}}
+    lines = [{"type": "user", "cwd": str(main), "timestamp": "2026-12-20T10:00:00Z",
+              "message": {"content": "pick this up"}},
+             {"type": "assistant", "cwd": str(main), "timestamp": "2026-12-20T10:01:00Z",
+              "message": {"content": [spec, edit]}}]
+    env = _transcript(tmp_path, "".join(json.dumps(x) + "\n" for x in lines))
+    d = orphans.digest(_row(SID, cwd=str(main), name="app"), env=env)
+    assert (d.repo, d.branch, d.tree) == ("app", "ABC-2-fix", str(wt))
+    assert d.tickets == ("ABC-2",)
+    tags = orphans.structural_tags(d, home="/home/u")
+    assert tags["branch:abc-2-fix"] == 2.0 and tags["ticket:abc-2"] == 3.0 and tags["dir:app-abc-2"] == 1.0
+    assert "ticket:abc-1" not in tags and "ticket:abc-3" not in tags
+
+
+def test_orphans_uses_the_worksite_ticket_rules():
+    assert orphans.TICKET_RE is worksite.TICKET_KEY_RE
+    assert orphans.NOT_TICKET_PREFIXES is worksite.NOT_TICKET_PREFIXES
 
 
 def test_digest_survives_a_garbled_transcript(tmp_path):
     good = json.dumps({"type": "user", "message": {"content": "Fix the cart"}}) + "\n"
     env = _transcript(tmp_path, "not json\n[1]\n" + good + _reads("/work/app/src/a.py") + '{"type": "assi')
-    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
+    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", env=env)
     assert d.prompts == ("Fix the cart",)
     assert d.actions == ("Read /work/app/src/a.py",)
     assert d.paths == ("src",)
 
     path = Path(env["CLAUDE_CONFIG_DIR"]) / "projects" / "-work-app" / f"{SID}.jsonl"
     path.write_bytes(b"\xff\xfe\nnot json\n{\"type\": \"us")
-    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", branch=lambda cwd: None, env=env)
+    d = orphans.digest(_row(SID), git_root=lambda cwd: "/work/app", env=env)
     assert d.prompts == d.actions == d.paths == ()
 
 
 def test_standard_names_are_not_tickets(tmp_path):
     env = _transcript(tmp_path, json.dumps(
         {"type": "user", "message": {"content": "convert to UTF-8 per RFC-2119, fixes ABC-12"}}) + "\n")
-    d = orphans.digest(_row(SID), git_root=lambda cwd: None, branch=lambda cwd: None, env=env)
+    d = orphans.digest(_row(SID), git_root=lambda cwd: None, env=env)
     assert d.tickets == ("ABC-12",)
 
 
@@ -578,6 +642,25 @@ def test_collect_digests_away_members_and_merges_by_max_weight():
     assert result["tags"]["m1"] == {"topic:release": 3.0}
     assert result["tags"]["s9"]["topic:release"] == 2.0
     assert result["model"] == "done"
+
+
+def test_collect_digests_members_through_the_shared_resolver_and_forgets_the_gone(monkeypatch):
+    class Resolver:
+        def __init__(self):
+            self.asked, self.kept = [], []
+
+        def __call__(self, sid, launch_cwd, name):
+            self.asked.append(sid)
+            return Worksite("/work/app-ABC-2", "/work/app", "ABC-2-fix", "ABC-2", "work")
+
+        def keep(self, sids):
+            self.kept.append(set(sids))
+
+    resolver = Resolver()
+    monkeypatch.setattr(orphans, "_RESOLVER", resolver)
+    digests, _, _, _ = orphans.collect(_pipeline_view(), model=False)
+    assert sorted(resolver.asked) == ["m1", "s9"] and resolver.kept == [{"m1", "s9"}]
+    assert {d.branch for d in digests.values()} == {"ABC-2-fix"}
 
 
 def test_rescore_folds_topics_in_by_max_weight_and_scores_the_orphans_again():
