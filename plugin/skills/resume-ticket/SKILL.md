@@ -17,6 +17,8 @@ Invoked as `/resume-ticket <TICKET>` (e.g. `/resume-ticket ABC-493`,
 doing anything else. Preserve the exact casing and prefix the user
 typed — it drives the branch lookup and any spec-file naming.
 
+Before asking for a missing ticket, print `▸ tk resume-ticket · held · give me the ticket ID`.
+
 Platform calls are named as **operations**; their contract is
 `${CLAUDE_PLUGIN_ROOT}/ticket-kit/operations.md` and the adapters say how to
 perform them.
@@ -39,6 +41,11 @@ perform them.
   (section 4 of `workspace.md`). Start every subagent brief, including
   hand-offs through superpowers skills, by listing them for the
   subagent to read and follow first.
+- **Breadcrumbs.** glance reads these to show where this session is. Print each on a line of its own, outside code
+  blocks, exactly as written. Start every reply with the current step's breadcrumb (`▸ tk resume-ticket · <id> <label>`)
+  until the flow ends, even a one-line reply. When you enter a step, print its breadcrumb. Right before you stop at
+  a checkpoint or for any answer from the user, print `▸ tk resume-ticket · held · <what you need>` as the last line of the
+  reply. When the flow ends, finishes or is abandoned, print `▸ tk resume-ticket · done` and stop printing breadcrumbs.
 - **Reach for superpowers freely.** `brainstorming`,
   `systematic-debugging`, `writing-plans`, `subagent-driven-development`,
   `executing-plans`, `test-driven-development`,
@@ -49,6 +56,8 @@ perform them.
 
 ## Step 0 — Resolve the profile
 
+Print: `▸ tk resume-ticket · 0 profile`
+
 Same as `/start-ticket` Step 0:
 
 ```sh
@@ -56,6 +65,7 @@ Same as `/start-ticket` Step 0:
 ```
 
 `PROFILE` → announce it; `AMBIGUOUS`/`NONE` → list profiles and ask.
+Before asking, print `▸ tk resume-ticket · held · say which profile applies`.
 Load the fields (`tracker`, `pr_host`, `me`, `base_branch`,
 `branch_pattern`, `spec_location`, `status_resume`, `status_review`,
 `repo_roots`), the notes (`"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" notes <name>`), and the
@@ -64,6 +74,8 @@ adapters for `tracker` and `pr_host` from `${CLAUDE_PLUGIN_ROOT}/ticket-kit/adap
 ---
 
 ## Step 1 — Fetch the ticket
+
+Print: `▸ tk resume-ticket · 1 fetch`
 
 Run `fetch_ticket` with the ticket exactly as the user typed it, the
 same fields as `/start-ticket`.
@@ -88,6 +100,8 @@ Two cases to double-check with the user before proceeding:
    user may be reopening it deliberately, or may have grabbed the wrong
    ID. Show what you found and ask.
 
+Before asking about either, print `▸ tk resume-ticket · held · confirm the ticket ID`.
+
 ### Claim the ticket — assign to me, move to the resume status
 
 Once the ticket is confirmed real and not done, claim it before any
@@ -106,6 +120,13 @@ repo work.
 Confirm both in one line. If either call fails, surface the error and
 ask whether to continue without it.
 
+Before each of these questions, print its held line:
+
+- reassigning: `▸ tk resume-ticket · held · say whether to reassign the ticket`
+- moving a ticket that is past the resume status: `▸ tk resume-ticket · held · say whether to move the ticket`
+- choosing a status: `▸ tk resume-ticket · held · pick the status to move to`
+- a failed claim: `▸ tk resume-ticket · held · say whether to continue without the claim`
+
 Note that Step 5's "Ticket state" summary should report the status
 from *before* this step — that's the signal of where work left off.
 
@@ -113,10 +134,13 @@ from *before* this step — that's the signal of where work left off.
 
 ## Step 2 — Navigate to the right codebase
 
+Print: `▸ tk resume-ticket · 2 codebase`
+
 Same as `/start-ticket` Step 2: stay put if already in the ticket's
 repo; for a tracker that names the repo (GitHub), find its clone under
 `repo_roots`; otherwise follow the profile notes' repo hints, verifying
 the directory exists; ask if unclear.
+Before asking, print `▸ tk resume-ticket · held · say which repo to work in`.
 
 `cd` into the repo. If you landed in one of its worktrees, that's
 fine: Steps 3–4 work from the main checkout either way
@@ -125,6 +149,8 @@ fine: Steps 3–4 work from the main checkout either way
 ---
 
 ## Step 3 — Find the ticket's branch
+
+Print: `▸ tk resume-ticket · 3 branch`
 
 Don't touch any working tree yet. Refresh remote refs first so the
 search sees pushed-only branches:
@@ -167,6 +193,8 @@ Ask which one to resume. Don't guess — multiple branches usually
 means an abandoned attempt plus a live one, or a WIP plus a review
 branch, and the user knows which is which.
 
+Before asking, print `▸ tk resume-ticket · held · pick which branch to resume`.
+
 ### No matches — ask, don't fall through silently
 
 Two live possibilities, and the difference matters:
@@ -185,9 +213,14 @@ Either way, **prompt the user**. Silently branching from the base here
 would erase the "resume" intent entirely and quietly start a parallel
 attempt.
 
+Before prompting, print `▸ tk resume-ticket · held · name the branch or say to start fresh`. If they choose the start-ticket
+flow, follow start-ticket's breadcrumb rules from there.
+
 ---
 
 ## Step 4 — Pick the workspace and land on the branch
+
+Print: `▸ tk resume-ticket · 4 workspace`
 
 Follow sections 1–3 of `${CLAUDE_PLUGIN_ROOT}/ticket-kit/workspace.md` with the
 branch from Step 3. In order:
@@ -213,6 +246,7 @@ Announce the choice in one line with the reason and the path. Never
 stash, commit, reset or switch branches in a busy main checkout to make
 room. If the user asks for one of those moves anyway, show the real
 diff first and confirm a reset once more.
+Before asking for that confirmation, print `▸ tk resume-ticket · held · confirm the reset`.
 
 Then, in the workspace: if the branch has an upstream and the tree is
 clean, `git -C <workspace> pull --ff-only` to sync. Announce it first,
@@ -221,6 +255,8 @@ uncommitted changes, don't pull: report how far behind the upstream it
 is (`git -C <workspace> rev-list --count HEAD..@{u}`) and let the user
 decide. If the pull fails (diverged, no upstream configured), stop and
 ask; don't force it.
+If you stop for the user's decision, print `▸ tk resume-ticket · held · say whether to pull` when the tree has uncommitted
+changes, or `▸ tk resume-ticket · held · resolve the failed pull` when the pull failed.
 
 Confirm with `git -C <workspace> rev-parse --abbrev-ref HEAD`. If the
 workspace is a worktree, also check `"${CLAUDE_PLUGIN_ROOT}/bin/wt-serve" ls` for a container
@@ -232,6 +268,8 @@ Then read the workspace's instruction files (section 4 of
 ---
 
 ## Step 5 — Reconstruct the current status
+
+Print: `▸ tk resume-ticket · 5 status`
 
 Run every lookup below in the workspace from Step 4
 (`git -C <workspace> …`), and tell subagents its path and the
@@ -274,6 +312,7 @@ work splits into 2+ real lookups).
 - **If a PR is open and `status_review` is set but the ticket isn't
   there yet**, `set_status` to `status_review` — unless that would move
   the ticket backward, in which case ask. Say so in one line.
+  Before asking, print `▸ tk resume-ticket · held · say whether to move the ticket`.
 
 **From the repo:**
 
@@ -335,6 +374,8 @@ Then write the summary in chat — not to a file. Structure it as:
   asking for something that isn't in the diff, tests that are
   currently red.
 
+Before stopping at this checkpoint, print `▸ tk resume-ticket · held · pick where to jump in`.
+
 **Checkpoint:** show the summary and ask the user where to jump in.
 Offer the natural re-entry points explicitly, mapped to
 `/start-ticket` phases:
@@ -365,6 +406,19 @@ Based on the user's answer, hand off to the corresponding phase of
 (profile, fetch, `cd`, workspace, branch). Every phase runs in the
 Step 4 workspace, including tests and served pages (section 5 of
 `workspace.md`). Concretely:
+
+From here, print start-ticket's breadcrumb for the phase you re-enter instead of resume-ticket's, and follow
+start-ticket's breadcrumb rules (start of every reply, held lines at its stops, done at the end):
+
+- Investigate more: `▸ tk start-ticket · 5 investigate`
+- Revise the spec: `▸ tk start-ticket · 6 spec`
+- Revise the plan: `▸ tk start-ticket · 7 plan`
+- Keep executing: `▸ tk start-ticket · 8 execute`
+- Keep executing a streamlined bug fix: `▸ tk start-ticket · 6b bugfix`
+- Review pass: `▸ tk start-ticket · 9 review`
+- Open the PR: `▸ tk start-ticket · 10 pr`
+
+Handing off to `/pr-assist` instead: print `▸ tk resume-ticket · done`, then pr-assist's breadcrumbs take over.
 
 - **Investigate more** → mirror `/start-ticket` Step 5, fan-out
   included: one fork per data source (code, schema and data, logs and
@@ -410,6 +464,8 @@ When the flow ends in a worktree, say the worktree and its container
 (if served) are still up, and give the commands to remove them
 (section 6 of `workspace.md`). Don't remove them yourself.
 
+The flow is then finished: print `▸ tk start-ticket · done`.
+
 ---
 
 ## When to stop the whole flow
@@ -420,3 +476,5 @@ matches and none is offered, the target repo isn't where expected, no
 profile applies — stop and surface it. On a resume, being wrong about
 the branch or about what's already been done can silently duplicate
 work or throw away real progress. When in doubt, ask.
+
+When you stop the flow, print `▸ tk resume-ticket · done` (after Step 6 has handed over, `▸ tk start-ticket · done`).
