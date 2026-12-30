@@ -1,18 +1,23 @@
 """Claude Code hook side of fluffle: long-poll for messages (Stop) or drain them (PostToolUse/UserPromptSubmit).
 
-Inside tmux it also keeps the session's window option @claude_state current: "waiting" on Stop, "working" on
-PostToolUse and UserPromptSubmit. glance's "needs you" badge reads it. claude-env's claude-tmux sets the same option
-with the same values, so both can run.
+Inside tmux, the window option @claude_state shows the session's state (fluffle.state's held, waiting, shell, working,
+or unset for idle); glance and claude-env's tmux status bar read it. bin/fluffle-hook sets every value but Stop's
+without Python: working on PostToolUse and UserPromptSubmit, shell on a Bash PreToolUse, held on a permission
+Notification, unset on SessionEnd. Stop's value comes from the turn's closing text, so it is set here (stop_state):
+held or waiting, or unset for a plain reply. A member's Stop marks, then waits; anyone else's Stop inside tmux reaches
+this module as `mark`, which only marks.
 
-Notification and SessionEnd stop in bin/fluffle-hook and don't reach this module. There, for every session,
-Notification records a permission prompt in the held dir (compat.held_dir), and SessionEnd, Stop, PostToolUse and
-UserPromptSubmit remove that record.
+Notification, SessionEnd and PreToolUse stop in bin/fluffle-hook and don't reach this module (their events are
+accepted and ignored here). There, for every session, Notification records a permission prompt in the held dir
+(compat.held_dir), and SessionEnd, Stop, PostToolUse and UserPromptSubmit remove that record.
 """
 import json
 import os
 import signal
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 from . import client, compat
 
@@ -21,7 +26,8 @@ WAIT_SOCKET_TIMEOUT = 7000
 DRAIN_BUDGET = 1  # seconds; a hung fluffled costs a member at most this per tool call
 STATE_OPTION = "@claude_state"
 TMUX_TIMEOUT = 2
-EVENTS = ("stop", "drain", "notify", "end")
+STOP_REREAD_DELAY = 0.2  # seconds; the transcript may not hold the turn's closing text yet at Stop
+EVENTS = ("stop", "drain", "notify", "end", "shell", "mark")
 # Put before mail drained in a turn that a courier wake started: the wake line says to end the turn when the mail is
 # not shown, and a session must not take that as the order while the mail is right here.
 WAKE_DELIVERED = ("[fluffle] This is the mail the fluffle wake line in this turn refers to, delivered now. Act on it "
@@ -44,22 +50,49 @@ def _request(op: str, payload: dict) -> dict:
     return req
 
 
-def tmux_state(state: str | None, env=None, run=subprocess.run) -> None:
-    """Set this session's tmux window to `state` (waiting, working), or clear it (None). A no-op outside tmux; never
-    raises, so a missing or slow tmux never holds up the hook."""
+def _in_tmux(env) -> bool:
+    return bool(env.get("TMUX") and env.get("TMUX_PANE"))
+
+
+def tmux_state(value: str | None, env=None, run=subprocess.run) -> None:
+    """Set this session's tmux window to `value` (held, waiting), or clear it (None), then redraw the status bar.
+    A no-op outside tmux; never raises, so a missing or slow tmux never holds up the hook."""
     env = os.environ if env is None else env
-    pane = env.get("TMUX_PANE")
-    if not env.get("TMUX") or not pane:
+    if not _in_tmux(env):
         return
-    if state:
-        argv = ["tmux", "set-option", "-w", "-t", pane, STATE_OPTION, state]
+    pane = env["TMUX_PANE"]
+    if value:
+        argv = ["tmux", "set-option", "-w", "-t", pane, STATE_OPTION, value]
     else:
         argv = ["tmux", "set-option", "-wu", "-t", pane, STATE_OPTION]
-    try:
-        run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=TMUX_TIMEOUT, check=False)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    for cmd in (argv, ["tmux", "refresh-client", "-S"]):
+        try:
+            run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=TMUX_TIMEOUT, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return
+
+
+def stop_state(payload: dict, sleep=time.sleep) -> str | None:
+    """What a Stop marks the window: "held" or "waiting" from the turn's closing text, None for a plain reply.
+
+    The payload's `last_assistant_message` is that text when present, since the transcript isn't guaranteed to hold
+    it yet at Stop; the transcript still gives the rest of the tail (a pending asking tool). Without the message, an
+    empty closing text in the transcript is re-read once after STOP_REREAD_DELAY."""
+    from . import state  # here, not at the top: a member's drain on every tool call never pays for its imports
+
+    path = payload.get("transcript_path")
+    path = Path(path) if isinstance(path, str) and path else None
+    tail = compat.read_tail(path) if path else compat.EMPTY_TAIL
+    message = payload.get("last_assistant_message")
+    if isinstance(message, str) and message:
+        held = next((b for b in reversed(compat.breadcrumbs(message)) if b.held), None)
+        tail = tail._replace(final_text=message, held=held, turn_has_text=True)
+    elif path and not tail.final_text:
+        sleep(STOP_REREAD_DELAY)
+        tail = compat.read_tail(path)
+    kind = state.derive_state("idle", tail, None).kind
+    return {state.HELD: "held", state.WAITING: "waiting"}.get(kind)
 
 
 def _stop(payload: dict) -> int:
@@ -105,7 +138,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if compat.hook_session_id(payload) is None:
         return 0
-    tmux_state({"stop": "waiting", "drain": "working", "notify": "waiting", "end": None}[event])
+    if event in ("stop", "mark") and _in_tmux(os.environ):
+        try:
+            tmux_state(stop_state(payload))
+        except Exception:  # an odd transcript must never cost a member its Stop wait
+            pass
     if event == "stop":
         return _stop(payload)
     if event == "drain":

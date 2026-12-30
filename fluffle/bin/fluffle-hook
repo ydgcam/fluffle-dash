@@ -1,30 +1,37 @@
 #!/usr/bin/env bash
-# Fast path for fluffle hooks (events: stop, drain, notify, end). Every session's permission
-# prompts are recorded here as "held"; after that, sessions outside a fluffle exit without
-# ever starting Python, and notify and end go no further.
+# Fast path for fluffle hooks (events: stop, drain, notify, end, shell). Every session's permission
+# prompts are recorded here as "held", and inside tmux the session's window is marked with its
+# state. After that, sessions outside a fluffle exit without ever starting Python (except to mark
+# a Stop inside tmux), and notify, end and shell go no further.
 # Everything runs inside main, called from the last line: bash parses the whole file
 # before running any of it, so rewriting this file while it runs (an editor saving, a
 # sync) can't make bash execute fragments of the new text.
 main() {
 event="${1:-}"
-case "$event" in stop | drain | notify | end) ;; *) exit 0 ;; esac
+case "$event" in stop | drain | notify | end | shell) ;; *) exit 0 ;; esac
 
 # The held record: one file per session waiting on a permission prompt, line 1 the epoch
 # seconds, line 2 the message (read by fluffle.compat.read_held). notify writes it; the
-# other events mean the prompt is over, so they remove it.
+# other events but shell mean the prompt is over, so they remove it.
 held="${FLUFFLE_HELD_DIR:-$HOME/.local/state/fluffle/held}"
-payload="" have_payload=""
+payload="" have_payload="" prompted=""
+# stdin is read at most once, whichever step needs it first.
+read_payload() {
+    [ -n "$have_payload" ] || payload="$(cat)" have_payload=1
+}
 # Sets sid from the payload; fails without jq or for an id that isn't safe as a file name.
 read_sid() {
-    payload="$(cat)" have_payload=1
+    read_payload
     command -v jq > /dev/null 2>&1 || return 1
     sid="$(printf '%s' "$payload" | jq -r '.session_id // empty' 2> /dev/null)"
     # spelled out: a range such as a-z takes in non-ASCII letters under some locales
     case "$sid" in "" | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-]*) return 1 ;; esac
 }
+# Sets prompted for a permission prompt, and records it unless the session id is unusable.
 record_held() {
-    local prompt tmp
-    read_sid || return 0
+    local prompt tmp sid_ok=""
+    ! read_sid || sid_ok=1
+    command -v jq > /dev/null 2>&1 || return 0
     # "+message" for a permission prompt, nothing otherwise
     prompt="$(printf '%s' "$payload" | jq -r '
         (.message // "" | tostring) as $message
@@ -34,6 +41,8 @@ record_held() {
           then "+" + ($message | split("\r") | join(" ") | split("\n") | join(" "))
           else empty end' 2> /dev/null)"
     [ -n "$prompt" ] || return 0
+    prompted=1
+    [ -n "$sid_ok" ] || return 0
     (umask 077 && mkdir -p "$held") 2> /dev/null || return 0
     tmp="$(mktemp "$held/.tmp.XXXXXX" 2> /dev/null)" || return 0
     { date +%s && printf '%s\n' "${prompt#+}"; } > "$tmp" && mv -f "$tmp" "$held/$sid" 2> /dev/null ||
@@ -49,9 +58,28 @@ clear_held() {
     rm -f "$held/$sid" 2> /dev/null
 }
 case "$event" in
-    notify) record_held; exit 0 ;;
-    end) clear_held; exit 0 ;;
-    *) clear_held ;;
+    notify) record_held ;;
+    stop | drain | end) clear_held ;;
+esac
+
+# The tmux marking: the window option @claude_state (held, waiting, shell, working, or unset
+# for idle), read by glance and claude-env's tmux status bar. Only inside tmux; tmux errors
+# are ignored. Stop's held or waiting needs the transcript, so Python marks it (fluffle.hook).
+mark() {  # STATE, or nothing to unset
+    [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] || return 0
+    if [ -n "${1:-}" ]; then
+        tmux set-option -w -t "$TMUX_PANE" @claude_state "$1"
+    else
+        tmux set-option -wu -t "$TMUX_PANE" @claude_state
+    fi < /dev/null > /dev/null 2>&1
+    tmux refresh-client -S < /dev/null > /dev/null 2>&1
+    return 0
+}
+case "$event" in
+    drain) mark working ;;
+    shell) mark shell; exit 0 ;;
+    notify) [ -z "$prompted" ] || mark held; exit 0 ;;
+    end) mark; exit 0 ;;
 esac
 
 # On when FLUFFLE_ENABLED_FILE exists, if set; otherwise when ~/.config/fluffle/enabled
@@ -63,16 +91,25 @@ fluffle_enabled() {
         [ -e "$HOME/.config/fluffle/enabled" ]
     fi
 }
-fluffle_enabled || exit 0
-
 rt="${FLUFFLE_RUNTIME_DIR:-$HOME/.local/state/fluffle/run}"  # mirrors fluffle.paths
-[ -e "$rt/fluffled.sock" ] || exit 0
-
-[ -n "$have_payload" ] || payload="$(cat)"
-command -v jq > /dev/null 2>&1 || exit 0
-sid="$(printf '%s' "$payload" | jq -r '.session_id // empty' 2> /dev/null)"
-[ -n "$sid" ] || exit 0
-grep -qxF -- "$sid" "$rt/members" 2> /dev/null || exit 0
+# Whether this session is a fluffle member with fluffled up; reads the payload only past the
+# cheap checks.
+is_member() {
+    fluffle_enabled || return 1
+    [ -e "$rt/fluffled.sock" ] || return 1
+    read_payload
+    command -v jq > /dev/null 2>&1 || return 1
+    sid="$(printf '%s' "$payload" | jq -r '.session_id // empty' 2> /dev/null)"
+    [ -n "$sid" ] || return 1
+    grep -qxF -- "$sid" "$rt/members" 2> /dev/null
+}
+# A member's stop and drain go to Python as themselves; anyone else's stop inside tmux goes
+# as mark, which only marks the window.
+if ! is_member; then
+    [ "$event" = stop ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] || exit 0
+    event=mark
+    read_payload
+fi
 
 # The python to run: FLUFFLE_PYTHON, else the one installed next to this script (a pip
 # or uv install, reached through a symlink). PYTHONPATH is set only from

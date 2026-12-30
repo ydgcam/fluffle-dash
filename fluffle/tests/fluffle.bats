@@ -13,6 +13,16 @@ setup() {
     export FLUFFLE_PYTHON="$STUB_BIN/venvpython"
     export FLUFFLE_PYTHONPATH="$TEST_ROOT/pp"
     HOOK="$PROJECT_ROOT/bin/fluffle-hook"
+    # The suite may run inside the operator's tmux: never let the hook reach a real one.
+    unset TMUX TMUX_PANE
+    fake_tmux
+}
+
+# A tmux that logs its argv to $TMUX_LOG, one call per line.
+fake_tmux() {
+    export TMUX_LOG="$TEST_ROOT/tmux.log"
+    printf '#!/usr/bin/env bash\necho "$*" >> "$TMUX_LOG"\n%s\n' "${1:-}" > "$STUB_BIN/tmux"
+    chmod +x "$STUB_BIN/tmux"
 }
 
 teardown() {
@@ -561,5 +571,155 @@ assert_record() {  # SID MESSAGE
         hook "$event" '{"session_id":"s-member","notification_type":"permission_prompt","message":"m"}'
         [ "$status" -eq 0 ]
     done
+    [ ! -s "$STUB_LOG" ]
+}
+
+# ---- tmux marking: @claude_state on the session's window, set in the fast path
+
+in_tmux() { export TMUX="/tmp/tmux-fake/default,1,0" TMUX_PANE="%7"; }
+
+marked() {  # the tmux calls expected for one marking: STATE, or nothing to unset
+    if [ -n "${1:-}" ]; then
+        printf 'set-option -w -t %%7 @claude_state %s\nrefresh-client -S\n' "$1"
+    else
+        printf 'set-option -wu -t %%7 @claude_state\nrefresh-client -S\n'
+    fi
+}
+
+@test "tmux: drain sets working without python" {
+    in_tmux
+    hook drain '{"session_id":"s-1"}'
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(cat "$TMUX_LOG")" = "$(marked working)" ]
+    [ ! -s "$STUB_LOG" ]
+}
+
+@test "tmux: drain for a member marks once, then still hands the payload to python" {
+    in_tmux
+    hook drain '{"session_id":"s-member"}'
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TMUX_LOG")" = "$(marked working)" ]
+    grep -q -- '-m fluffle.hook drain' "$STUB_LOG"
+    [ "$(cat "$TEST_ROOT/stdin.log")" = '{"session_id":"s-member"}' ]
+}
+
+@test "tmux: shell sets shell without python, member or not" {
+    in_tmux
+    for sid in s-1 s-member; do
+        : > "$TMUX_LOG"
+        hook shell "{\"session_id\":\"$sid\",\"tool_name\":\"Bash\"}"
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+        [ "$(cat "$TMUX_LOG")" = "$(marked shell)" ]
+    done
+    [ ! -s "$STUB_LOG" ]
+}
+
+@test "tmux: a permission notify sets held without python" {
+    in_tmux
+    export FLUFFLE_HELD_DIR="$TEST_ROOT/held"
+    hook notify '{"session_id":"s-member","notification_type":"permission_prompt","message":"m"}'
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TMUX_LOG")" = "$(marked held)" ]
+    assert_record s-member m
+    [ ! -s "$STUB_LOG" ]
+}
+
+@test "tmux: an idle notify leaves the option alone" {
+    in_tmux
+    export FLUFFLE_HELD_DIR="$TEST_ROOT/held"
+    hook notify '{"session_id":"s-1","notification_type":"idle_prompt","message":"Claude is waiting for your input"}'
+    [ "$status" -eq 0 ]
+    [ ! -e "$TMUX_LOG" ]
+    [ ! -s "$STUB_LOG" ]
+}
+
+@test "tmux: end unsets the option without python" {
+    in_tmux
+    hook end '{"session_id":"s-member"}'
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TMUX_LOG")" = "$(marked)" ]
+    [ ! -s "$STUB_LOG" ]
+}
+
+@test "tmux: outside tmux nothing calls tmux" {
+    export FLUFFLE_HELD_DIR="$TEST_ROOT/held"
+    for sid in s-1 s-member; do
+        for event in drain shell notify end stop; do
+            hook "$event" "{\"session_id\":\"$sid\",\"notification_type\":\"permission_prompt\",\"message\":\"m\"}"
+            [ "$status" -eq 0 ]
+        done
+    done
+    # TMUX without TMUX_PANE (or the reverse) is not inside tmux either
+    export TMUX="/tmp/tmux-fake/default,1,0"
+    hook drain '{"session_id":"s-1"}'
+    unset TMUX
+    export TMUX_PANE="%7"
+    hook drain '{"session_id":"s-1"}'
+    [ ! -e "$TMUX_LOG" ]
+    # only a member's stop reached python: no mark run outside tmux
+    [ "$(grep -c -- '-m fluffle.hook mark' "$STUB_LOG")" = 0 ]
+}
+
+@test "tmux: stop for a non-member in tmux runs python mark with the payload" {
+    in_tmux
+    payload='{"session_id":"s-1","transcript_path":"/x/s-1.jsonl"}'
+    hook stop "$payload"
+    [ "$status" -eq 0 ]
+    [ "$(grep -- '-m fluffle.hook' "$STUB_LOG")" = 'venvpython -m fluffle.hook mark' ]
+    [ "$(cat "$TEST_ROOT/stdin.log")" = "$payload" ]
+    [ ! -e "$TMUX_LOG" ]  # python marks on stop, not bash
+}
+
+@test "tmux: stop runs python mark whatever keeps the session out of fluffle" {
+    in_tmux
+    rm "$FLUFFLE_ENABLED_FILE"
+    hook stop '{"session_id":"s-member"}'
+    [ "$(grep -- '-m fluffle.hook' "$STUB_LOG")" = 'venvpython -m fluffle.hook mark' ]
+    : > "$FLUFFLE_ENABLED_FILE"
+    rm "$FLUFFLE_RUNTIME_DIR/fluffled.sock"
+    : > "$STUB_LOG"
+    hook stop '{"session_id":"s-member"}'
+    [ "$(grep -- '-m fluffle.hook' "$STUB_LOG")" = 'venvpython -m fluffle.hook mark' ]
+}
+
+@test "tmux: stop for a member runs python stop" {
+    in_tmux
+    hook stop '{"session_id":"s-member"}'
+    [ "$status" -eq 0 ]
+    [ "$(grep -- '-m fluffle.hook' "$STUB_LOG")" = 'venvpython -m fluffle.hook stop' ]
+    [ "$(cat "$TEST_ROOT/stdin.log")" = '{"session_id":"s-member"}' ]
+}
+
+@test "tmux: stop reads the payload once, after the held record took it" {
+    in_tmux
+    export FLUFFLE_HELD_DIR="$TEST_ROOT/held"
+    seed_held s-1
+    hook stop '{"session_id":"s-1"}'
+    [ "$status" -eq 0 ]
+    [ ! -e "$FLUFFLE_HELD_DIR/s-1" ]
+    [ "$(cat "$TEST_ROOT/stdin.log")" = '{"session_id":"s-1"}' ]
+}
+
+@test "tmux: a failing tmux is ignored" {
+    in_tmux
+    fake_tmux 'echo "no server running" >&2; exit 1'
+    for event in drain shell end; do
+        hook "$event" '{"session_id":"s-1"}'
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+    done
+}
+
+@test "tmux: shell for a session outside fluffle, without jq, still marks and never reads the held dir" {
+    in_tmux
+    export FLUFFLE_HELD_DIR="$TEST_ROOT/held"
+    seed_held s-1
+    stub_cmd jq 'exit 1'
+    hook shell '{"session_id":"s-1"}'
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TMUX_LOG")" = "$(marked shell)" ]
+    [ -e "$FLUFFLE_HELD_DIR/s-1" ]
     [ ! -s "$STUB_LOG" ]
 }
