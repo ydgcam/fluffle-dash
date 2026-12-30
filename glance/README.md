@@ -101,11 +101,11 @@ The sessions panel shows each interactive session's state, in colour, with its g
 |---|---|---|
 | `active`, or a tk step | green | it is working |
 | `shell <command>` | blue | it is running a shell command |
-| `(held) …` | red | it is stopped on you: a permission prompt on a tool call, another input prompt (`(held) input`), a question or plan approval, or a tk checkpoint |
+| `(held) …` | red | it is stopped on you: a permission prompt on a tool call, a question or plan approval, or a tk checkpoint |
 | `(waiting)` | yellow | it stopped, and its last message reads like a question. A guess that errs towards showing |
 | `idle` | grey | it stopped, and asked nothing |
 
-Approving a prompt fires no hook. glance clears `(held)` once the approved call starts, where Claude Code records that in the transcript; with a Claude Code that doesn't, the row stays `(held)` until the call finishes. The tmux mark stays `held` until the call finishes either way, so a long command shows red there for its whole run. An input prompt with no unfinished tool call behind it (possible for an agent asking for input) shows as `(held) input` until the session's next tool result, prompt or stop.
+Approving a prompt fires no hook. glance clears `(held)` once the approved call starts, where Claude Code records that in the transcript; with a Claude Code that doesn't, the row stays `(held)` until the call finishes. The tmux mark stays `held` until the call finishes either way, so a long command shows red there for its whole run. An input prompt with no unfinished tool call behind it (possible for an agent asking for input) marks only the tmux window, not glance's row.
 
 The `for` column, left of `age`, is how long the session has been in that state: since its turn started while active or in a shell, and since it began waiting when held or waiting. It is blank for background sessions, which show the state `claude agents` lists, and `—` when idle. `>2h` means at least that long: the turn's start is further back than glance reads.
 
