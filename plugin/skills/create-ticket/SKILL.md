@@ -8,6 +8,7 @@ description: Turn a plain-language feature or bug description into a succinct ti
 Invoked as `/create-ticket <description>`. The description can be
 anything from one line to a pasted chat thread. If it's missing, ask
 for it before doing anything else.
+Before asking, print `▸ tk create-ticket · held · describe what to ticket`.
 
 Platform calls are named as **operations**; their contract is
 `${CLAUDE_PLUGIN_ROOT}/ticket-kit/operations.md` and the adapters say how to
@@ -22,11 +23,18 @@ perform them.
   them.
 - **Never commit unless explicitly asked** — carries into the
   start-ticket hand-off.
+- **Breadcrumbs.** glance reads these to show where this session is. Print each on a line of its own, outside code
+  blocks, exactly as written. Start every reply with the current step's breadcrumb (`▸ tk create-ticket · <id> <label>`)
+  until the flow ends, even a one-line reply. When you enter a step, print its breadcrumb. Right before you stop at
+  a checkpoint or for any answer from the user, print `▸ tk create-ticket · held · <what you need>` as the last line of the
+  reply. When the flow ends, finishes or is abandoned, print `▸ tk create-ticket · done` and stop printing breadcrumbs.
 - **Follow the profile notes.** Workplace-specific rules live there.
 
 ---
 
 ## Step 1 — Pre-flight: resolve the profile
+
+Print: `▸ tk create-ticket · 1 profile`
 
 There's no ticket ID yet, so resolve from where you are:
 
@@ -39,6 +47,7 @@ There's no ticket ID yet, so resolve from where you are:
   `"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" resolve --ticket "<something shaped like their ticket
   IDs>"` only when that's unambiguous; otherwise list profiles
   (`"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" list`) and ask.
+  Before asking, print `▸ tk create-ticket · held · say which profile applies`.
 
 Load the fields (`tracker`, `me`, `status_claimed`, `repo_roots`), the
 notes (`"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" notes <name>`), and the tracker adapter from
@@ -47,6 +56,8 @@ prerequisites (e.g. bring the server up, check auth). Don't fall back
 to WebFetch or scraping.
 
 ## Step 2 — Resolve the project (or repo) and the type
+
+Print: `▸ tk create-ticket · 2 project`
 
 **Where the ticket goes.** Decide in order:
 
@@ -63,6 +74,7 @@ to WebFetch or scraping.
 If none of those settle it, or two are plausible, ask. Verify with
 `list_projects_and_types` rather than trusting a mapping — never guess
 a key or repo.
+Before asking, print `▸ tk create-ticket · held · say which project or repo`.
 
 **Type.** Bug when the description reports broken existing behavior;
 otherwise a feature/story (or a task for chores with no user-facing
@@ -72,6 +84,8 @@ that don't. If the expected one isn't offered, pick the closest and say
 so in the draft.
 
 ## Step 3 — Draft the ticket (checkpoint)
+
+Print: `▸ tk create-ticket · 3 draft`
 
 Write a draft that someone else could pick up cold. Succinct over
 thorough — say what needs done, not how to build it.
@@ -91,12 +105,18 @@ thorough — say what needs done, not how to build it.
 Do not fabricate repro steps, error messages, or acceptance criteria
 the description doesn't support. If something essential is missing
 (e.g. a bug with no observable symptom), ask instead of filling it in.
+Before asking, print `▸ tk create-ticket · held · fill in the missing details`.
+
+Before stopping at this checkpoint, print `▸ tk create-ticket · held · approve the draft`. If they drop the ticket, print
+`▸ tk create-ticket · done`.
 
 **Checkpoint:** show the user where it goes (project key or repo), the
 type or label, summary, and description, then **stop and wait** for
 approval or edits. Revise until they approve.
 
 ## Step 4 — Create, assign, board or sprint, claim
+
+Print: `▸ tk create-ticket · 4 create`
 
 Run these in order; each depends on the created ticket.
 
@@ -115,12 +135,20 @@ the ticket already exists — report its ID, what succeeded, and what
 didn't, and ask whether to continue. Don't retry blindly and never
 create a second ticket to recover.
 
+Before asking about an unreachable status, print `▸ tk create-ticket · held · pick the status to move to`. Before asking whether
+to continue after a failed call, print `▸ tk create-ticket · held · say whether to continue`. If creation itself failed, print
+`▸ tk create-ticket · done`.
+
 Confirm in one line, e.g.
 "created ABC-512 (Bug), assigned to you, added to Sprint 42, moved to
 In Progress" or "created owner/repo#31 (bug), assigned, on the board in
 In Progress".
 
 ## Step 5 — Hand off to start-ticket
+
+Print: `▸ tk create-ticket · 5 handoff`
+
+Before invoking, print `▸ tk create-ticket · done`; start-ticket's breadcrumbs take over from there.
 
 Invoke the `start-ticket` skill in this session with the new ticket
 (e.g. `Skill: start-ticket, args: ABC-512` or `owner/repo#31`) and

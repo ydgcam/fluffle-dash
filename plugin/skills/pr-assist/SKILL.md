@@ -14,6 +14,7 @@ analysis phase run in parallel.
 Invoked as `/pr-assist <TICKET>` (e.g. `/pr-assist ABC-917`,
 `/pr-assist #12`). The ticket is the input. If missing, ask for it
 before doing anything else — preserve the exact casing and prefix.
+Before asking, print `▸ tk pr-assist · held · give me the ticket ID`.
 
 Platform calls are named as **operations**; their contract is
 `${CLAUDE_PLUGIN_ROOT}/ticket-kit/operations.md` and the adapters say how to
@@ -39,14 +40,22 @@ perform them.
   AGENTS.md files that apply to `repo_path` (section 4 of
   `workspace.md`) go into every subagent brief, to read and follow
   first. The Phase 2 forks are `Explore`, which starts with none.
+- **Breadcrumbs.** glance reads these to show where this session is. Print each on a line of its own, outside code
+  blocks, exactly as written. Start every reply with the current step's breadcrumb (`▸ tk pr-assist · <id> <label>`)
+  until the flow ends, even a one-line reply. When you enter a step, print its breadcrumb. Right before you stop at
+  a checkpoint or for any answer from the user, print `▸ tk pr-assist · held · <what you need>` as the last line of the
+  reply. When the flow ends, finishes or is abandoned, print `▸ tk pr-assist · done` and stop printing breadcrumbs.
 
 ## Phase 0 — resolve the profile (orchestrator)
+
+Print: `▸ tk pr-assist · 0 profile`
 
 ```sh
 "${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" resolve --ticket "<TICKET>"
 ```
 
 `PROFILE` → announce it; `AMBIGUOUS`/`NONE` → list profiles and ask.
+Before asking, print `▸ tk pr-assist · held · say which profile applies`.
 Collect, to pass into the subagents:
 
 - `pr_host`, `tracker`, `me`, `status_review`, `base_branch` (via
@@ -69,6 +78,7 @@ and the profile, settle before Phase 1:
   the parent of `git rev-parse --path-format=absolute --git-common-dir`.
   Docs (inventory, plan) always go under `repo_path`. If there's no
   local clone, ask.
+  Before asking, print `▸ tk pr-assist · held · say where the local clone is`.
 - the ticket's current status, for the review-status move after
   Phase 1.
 - the instruction files: list the CLAUDE.md and AGENTS.md files that
@@ -97,6 +107,8 @@ analysis reads (Phase 1b). Details for each below.
 ---
 
 ## Phase 1 — dispatch the fetch-and-inventory subagent
+
+Print: `▸ tk pr-assist · 1 inventory`
 
 Spawn one `general-purpose` subagent. Its brief (paste roughly this,
 substituting the ticket, adapter path and notes):
@@ -181,7 +193,13 @@ Wait for this subagent to return. If it found several PRs, ask the user
 which one and re-dispatch with that choice. Then read the printed counts
 and the inventory path — you'll pass the path into phase 2.
 
+Before asking which PR, print `▸ tk pr-assist · held · pick which PR to plan for`. If it found only merged PRs,
+ask whether to plan for one and first print `▸ tk pr-assist · held · say whether to plan for the merged PR`. If no
+PR can be found, print `▸ tk pr-assist · done`.
+
 ## Phase 1b — pick the workspace (orchestrator)
+
+Print: `▸ tk pr-assist · 1b workspace`
 
 Phase 1 reported the PR's repo and source branch. If the profile
 notes fanned the search across several repos, `repo_path` is now the
@@ -214,10 +232,13 @@ and how far it is from the PR head.
 **Review status.** Once a PR is confirmed open, if `status_review` is
 set and the ticket isn't there yet, move it with the tracker adapter's
 `set_status` (never backward without asking) and say so in one line.
+Before asking, print `▸ tk pr-assist · held · say whether to move the ticket`.
 
 ---
 
 ## Phase 2 — dispatch analysis subagents in parallel
+
+Print: `▸ tk pr-assist · 2 analysis`
 
 Read the inventory JSON. **Fan-out is mandatory: one fork per item.**
 It pays off most from 3 items up. With 1 or 2 items, still dispatch one
@@ -308,6 +329,8 @@ Merge into a single analyses map keyed by item id.
 ---
 
 ## Phase 3 — dispatch the plan-synthesis subagent
+
+Print: `▸ tk pr-assist · 3 plan`
 
 Spawn one `general-purpose` subagent with the merged analyses + the
 original inventory.
@@ -406,6 +429,8 @@ original inventory.
 
 ## Phase 4 — the orchestrator's summary
 
+Print: `▸ tk pr-assist · 4 summary`
+
 Once phase 3 returns, print (in the main session — not another
 subagent):
 
@@ -421,6 +446,9 @@ subagent):
 Then stop. That's the whole skill. Do **not** start executing the
 plan, do **not** offer to; the user drives from here.
 
+End the summary with `▸ tk pr-assist · held · review the plan`. When the user replies, the flow is over: start that reply
+with `▸ tk pr-assist · done`.
+
 ---
 
 ## Notes
@@ -431,6 +459,8 @@ plan, do **not** offer to; the user drives from here.
   personal working doc, not a team artifact.
 - If phase 1 returns zero items after filtering, print that fact and
   stop — no phases 2 or 3 to run.
+  Print `▸ tk pr-assist · done`.
 - If the PR host is unreachable, follow the adapter's prerequisites
   (e.g. ask the user to reconnect an MCP-backed host with `/mcp`, or
-  check `gh auth status`) and retry once.
+  check `gh auth status`) and retry once. If it still fails and you stop, print
+  `▸ tk pr-assist · done`.
