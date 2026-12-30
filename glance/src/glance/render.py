@@ -372,6 +372,7 @@ STATE_STYLE = {session_state.ACTIVE: OK, session_state.SHELL: "blue", session_st
 STATE_GLYPH = {session_state.ACTIVE: "●", session_state.SHELL: "●", session_state.HELD: "●",
                session_state.WAITING: "○", session_state.IDLE: "○"}
 _STATE_W = 26
+_STATE_MIN, _FLUFFLE_MIN = 12, 10  # how far each shrinks so that the age still fits
 
 
 def _time_in_state(state: session_state.SessionState | None, now: float) -> str:
@@ -395,7 +396,7 @@ def sessions_body(view: SessionsView | None, error: str | None, width: int, now:
     without a derived state shows its listed activity instead. `selected` (a session id) is reversed. `tickets` maps
     session id to ticket key; the ticket column shows only when some listed session has a key, and the time-in-state
     column only when some session has a state. When the cwd would get too narrow the ticket column is dropped first,
-    then the time in state. A session id in `linked` has its state glyph replaced by LINK_MARK (the state column still
+    then the time in state, then the state shrinks and after it the fluffle label, so that the age still fits. A session id in `linked` has its state glyph replaced by LINK_MARK (the state column still
     says it).
 
     Under the fluffle note (if any) and above the rows sits the column header; sessions_row_line mirrors this layout.
@@ -427,7 +428,11 @@ def sessions_body(view: SessionsView | None, error: str | None, width: int, now:
         tick_w = 0
     if for_w and spare - for_w - len(GAP) < 8:
         for_w = 0
-    cwd_w = max(8, spare - sum(w + len(GAP) for w in (tick_w, for_w) if w))
+    cwd_w = spare - sum(w + len(GAP) for w in (tick_w, for_w) if w)
+    cut = max(0, min(8 - cwd_w, act_w - _STATE_MIN))
+    act_w, cwd_w = act_w - cut, cwd_w + cut
+    cut = max(0, min(8 - cwd_w, fluffle_w - _FLUFFLE_MIN))
+    fluffle_w, cwd_w = fluffle_w - cut, max(8, cwd_w + cut)
     if view.rows:
         lines.append(header([("name", name_w), *([("ticket", tick_w)] if tick_w else []),
                              ("state", act_w), ("cwd", cwd_w), ("fluffle", fluffle_w),
