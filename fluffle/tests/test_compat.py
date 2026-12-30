@@ -5,6 +5,7 @@ fluffle.compat, and bump compat.TESTED_WITH.
 """
 import json
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -339,3 +340,234 @@ def test_print_result_text_of_an_error_envelope_is_none():
 @pytest.mark.parametrize("stdout", ["", "prose", "{truncated", "[1]", '{"type": "result"}', '{"result": null}'])
 def test_print_result_text_without_a_result_is_none(stdout):
     assert compat.print_result_text(stdout) is None
+
+
+# --- transcripts: the live tail and tk breadcrumbs ----------------------------------------------------------------
+
+
+def _at(second: int) -> str:
+    return f"2026-01-01T10:00:{second:02d}.000Z"
+
+
+def _epoch(second: int) -> float:
+    return datetime(2026, 1, 1, 10, 0, second, tzinfo=UTC).timestamp()
+
+
+def _user(second: int, content, **extra) -> dict:
+    return {"type": "user", "timestamp": _at(second), "message": {"role": "user", "content": content}, **extra}
+
+
+def _say(second: int, *blocks, **extra) -> dict:
+    content = [{"type": "text", "text": b} if isinstance(b, str) else b for b in blocks]
+    return {"type": "assistant", "timestamp": _at(second), "message": {"role": "assistant", "content": content},
+            **extra}
+
+
+def _use(tool_id: str, name: str = "Bash", **args) -> dict:
+    return {"type": "tool_use", "id": tool_id, "name": name, "input": args}
+
+
+def _result(second: int, tool_id: str) -> dict:
+    return _user(second, [{"type": "tool_result", "tool_use_id": tool_id, "content": "ok"}])
+
+
+def _jsonl(tmp_path, *entries, tail: str = "") -> Path:
+    path = tmp_path / "session.jsonl"
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries) + tail)
+    return path
+
+
+def test_breadcrumb_forms():
+    got = compat.breadcrumbs(
+        "▸ tk start-ticket · 7 plan\nhi\n▸ tk start-ticket · held · approve the plan\n▸ tk pr-assist · done")
+    assert got == [compat.Breadcrumb("start-ticket", "7", "plan", False, False),
+                   compat.Breadcrumb("start-ticket", "", "approve the plan", True, False),
+                   compat.Breadcrumb("pr-assist", "", "", False, True)]
+
+
+def test_breadcrumb_ids_with_letters_and_dots():
+    assert compat.breadcrumbs("▸ tk start-ticket · 6b bugfix")[0].step == "6b"
+    assert compat.breadcrumbs("▸ tk pr-assist · 1b workspace")[0].step == "1b"
+    assert compat.breadcrumbs("▸ tk start-ticket · 4.5 check  ")[0][1:3] == ("4.5", "check")
+
+
+@pytest.mark.parametrize("text", [
+    "```\n▸ tk start-ticket · 7 plan\n```",
+    "  ```text\n▸ tk start-ticket · 7 plan\n  ```",
+    "````md\n```\n▸ tk start-ticket · 7 plan\n```\n````",
+    "```\n▸ tk start-ticket · 7 plan",  # never closed
+])
+def test_breadcrumb_in_code_fence_ignored(text):
+    assert compat.breadcrumbs(text) == []
+
+
+def test_breadcrumb_after_a_closed_fence_counts():
+    assert [b.step for b in compat.breadcrumbs("```\ncode\n```\n▸ tk start-ticket · 7 plan")] == ["7"]
+
+
+def test_breadcrumb_not_at_line_start_ignored():
+    assert compat.breadcrumbs("say `▸ tk start-ticket · 7 plan` here") == []
+    assert compat.breadcrumbs("  ▸ tk start-ticket · 7 plan") == []
+
+
+def test_breadcrumb_re_matches_lines_within_a_text():
+    assert compat.BREADCRUMB_RE.search("hi\n▸ tk start-ticket · 7 plan\nbye")["label"] == "plan"
+
+
+def test_tail_busy_turn_with_pending_bash(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "go"),
+        _say(1, "▸ tk start-ticket · 8 execute\nrunning tests"),
+        _say(2, _use("t1", command="pytest -q")),
+    ))
+    assert tail.turn_start == tail.oldest == _epoch(0)
+    assert tail.pending == compat.PendingTool("Bash", "pytest -q", _epoch(2))
+    assert tail.step.step == "8"
+    assert tail.turn_has_text
+    assert (tail.final_at, tail.final_text) == (_epoch(1), "▸ tk start-ticket · 8 execute\nrunning tests")
+
+
+def test_tail_pending_head_is_clipped_and_redacted(tmp_path):
+    command = "curl -H 'Authorization: Bearer abc123' " + "x" * 200
+    pending = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, _use("t1", command=command)))).pending
+    assert "abc123" not in pending.head
+    assert len(pending.head) == compat.ACTION_TARGET_CLIP
+
+
+def test_tail_answered_tool_is_not_pending(tmp_path):
+    tail = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, _use("t1", command="ls")), _result(2, "t1")))
+    assert tail.pending is None
+
+
+def test_tail_pending_is_the_newest_unanswered_call(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "go"),
+        _say(1, _use("t1", "Read", file_path="/repo/a.py")),
+        _say(2, _use("t2", command="ls")),
+        _result(3, "t2"),
+    ))
+    assert tail.pending == compat.PendingTool("Read", "/repo/a.py", _epoch(1))
+
+
+def test_tail_tool_result_and_meta_do_not_start_a_turn(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "go"),
+        _say(1, _use("t1", command="ls")),
+        _result(3, "t1"),
+        _user(4, "injected", isMeta=True),
+        _user(5, "<system-reminder>be kind</system-reminder>"),
+        _user(6, [{"type": "text", "text": "[Request interrupted by user]"}]),
+        _user(7, "   "),
+    ))
+    assert tail.turn_start == _epoch(0)
+
+
+@pytest.mark.parametrize("content", [
+    "Another Claude session sent a message: hello",
+    "<task-notification><task-id>1</task-id></task-notification>",
+    "<command-name>/ping</command-name>",
+    [{"type": "text", "text": "a plain prompt"}],
+])
+def test_tail_fluffle_wake_and_task_notification_start_a_turn(tmp_path, content):
+    tail = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, "done"), _user(2, content)))
+    assert tail.turn_start == _epoch(2)
+
+
+def test_tail_held_only_when_in_final_text(tmp_path):
+    held = "▸ tk start-ticket · held · approve the spec"
+    moved_on = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, held), _say(2, "carrying on")))
+    assert moved_on.held is None
+    still = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, "writing"), _say(2, held)))
+    assert still.held.label == "approve the spec"
+    assert still.step is None
+
+
+def test_tail_step_is_the_newest_non_held_breadcrumb(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "go"),
+        _say(1, "▸ tk start-ticket · 6 spec"),
+        _say(2, "▸ tk start-ticket · 7 plan\n▸ tk start-ticket · done\n▸ tk start-ticket · held · merge"),
+    ))
+    assert tail.step.done
+    assert tail.held.label == "merge"
+
+
+def test_tail_prev_step_from_turn_before(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "start"),
+        _say(1, "▸ tk start-ticket · 1 fetch"),
+        _user(2, "next"),
+        _say(3, "▸ tk start-ticket · 6 spec"),
+        _say(4, _use("t0", command="ls")),
+        _user(5, "looks good"),
+    ))
+    assert tail.step is None
+    assert tail.prev_step.step == "6"
+    assert not tail.turn_has_text
+    assert (tail.final_at, tail.final_text, tail.pending) == (None, "", None)
+    assert tail.turn_start == _epoch(5)
+
+
+def test_tail_looks_back_no_further_than_the_turn_before(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "start"),
+        _say(1, "▸ tk start-ticket · 1 fetch"),
+        _user(2, "next"),
+        _say(3, "ok"),
+        _user(4, "again"),
+    ))
+    assert tail.prev_step is None
+    assert tail.oldest == _epoch(2)
+
+
+def test_tail_sidechain_ignored(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "go"),
+        _say(1, "▸ tk start-ticket · 8 execute", _use("t1", command="ls"), isSidechain=True),
+        _user(2, "subagent prompt", isSidechain=True),
+    ))
+    assert tail == compat.Tail(_epoch(0), _epoch(0), None, "", None, None, None, None, False)
+
+
+def test_tail_partial_last_line(tmp_path):
+    entries = (_user(0, "go"), _say(1, "▸ tk start-ticket · 8 execute", _use("t1", command="ls")))
+    whole = compat.read_tail(_jsonl(tmp_path, *entries))
+    assert compat.read_tail(_jsonl(tmp_path, *entries, tail='{"type":"assi')) == whole
+
+
+def test_tail_skips_malformed_entries(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "go"),
+        {"type": "assistant", "timestamp": 5, "message": "nope"},
+        {"type": "user", "timestamp": "not a time", "message": {"content": [{"type": "tool_result",
+                                                                            "tool_use_id": ["x"]}]}},
+        _say(1, {"type": "tool_use", "id": ["x"], "name": "Bash", "input": None}, {"type": "text", "text": 3}),
+    ))
+    assert (tail.turn_start, tail.oldest, tail.final_text) == (_epoch(0), _epoch(0), "")
+
+
+def test_tail_turn_start_beyond_cap(tmp_path):
+    entries = (_user(0, "go"), _say(1, "x" * 4000), _say(2, "near the end"))
+    cap = len(json.dumps(entries[2])) + 100
+    tail = compat.read_tail(_jsonl(tmp_path, *entries), cap=cap)
+    assert tail.turn_start is None
+    assert tail.oldest == _epoch(2)
+    assert tail.final_text == "near the end"
+
+
+def test_tail_timestamp_offset_and_z_agree(tmp_path):
+    zulu = compat.read_tail(_jsonl(tmp_path, _user(0, "go") | {"timestamp": "2026-01-01T10:00:00Z"}))
+    offset = compat.read_tail(_jsonl(tmp_path, _user(0, "go") | {"timestamp": "2026-01-01T12:00:00+02:00"}))
+    assert zulu.turn_start == offset.turn_start == _epoch(0)
+
+
+def test_read_tail_missing_file(tmp_path):
+    assert compat.read_tail(tmp_path / "gone.jsonl") == compat.EMPTY_TAIL
