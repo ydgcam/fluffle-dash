@@ -110,7 +110,6 @@ STANDALONE_ONLY_TEXT = "restart and remove are for containers outside a compose 
 NO_BUILD_TEXT = "can't build a container outside a compose stack"
 LOGS_TIMEOUT = 10
 REVIEWERS_RACED = "the PR changed while you were editing; nothing was sent. press e again"
-NO_WINDOW = "can't find that session's tmux window"
 REVIEWERS_NEED_WRITE = "editing reviewers on someone else's PR needs write access to the repository"
 SHELL_TIMEOUT = 5
 FOOTER = " 1-6 zoom · 0 grid · tab focus · r refresh · R all · n new ticket · o open · ? help · q quit"
@@ -681,7 +680,7 @@ class GlanceApp(App):
         self._update_needs()
 
     def action_needs(self) -> None:
-        """`!`: list what needs the operator; enter goes to it (the session's tmux window, the PR in the browser)."""
+        """`!`: list what needs the operator; enter goes to it (the session's tmux pane, the PR in the browser)."""
         if not self._needs:
             self.notify("nothing needs you", markup=False)
             return
@@ -696,16 +695,21 @@ class GlanceApp(App):
     def _go_to_need(self, need: needs.Need) -> None:
         if need.kind == "session" and need.target:
             runner = self.sources.sessionops
-            if runner is None or not os.environ.get("TMUX"):
-                self.notify("not inside tmux: can't switch windows", markup=False)
+            if runner is None:
+                self.notify("session actions unavailable", markup=False)
                 return
             data = self._snaps["sessions"].data
-            rows = data.rows if data else []
-            pid = next((r.session.pid for r in rows if r.session.session_id == need.target), None)
-            if pid is None:
-                self.notify(NO_WINDOW, markup=False)
+            session = next((r.session for r in (data.rows if data else []) if r.session.session_id == need.target),
+                           None)
+            if session is None:
+                self.notify("session no longer listed", markup=False)
                 return
-            self.run_worker(self._switch_window(runner, pid), exit_on_error=False)
+            if self._session_running:
+                self.notify("session action busy", markup=False)
+                return
+            # The same as enter on the sessions panel (sessionops.go_to), which says what it did or why it couldn't.
+            self._session_running = True
+            self.run_worker(self._session_job("go", runner, session), group="session", exit_on_error=False)
         elif need.kind == "pr":
             data = self._snaps["reviews"].data
             item = next((i for i in (data.items if data else []) if i.url == need.target), None)
@@ -715,20 +719,6 @@ class GlanceApp(App):
             self._open_review((item.repo, item.pr_id))
         else:
             self.notify("decide held requests in the fluffle switchboard", markup=False)
-
-    async def _switch_window(self, runner: Runner, pid: int) -> None:
-        """Switch the tmux client to the window session process `pid` runs in."""
-        window_id = await needs.find_window(runner, pid)
-        if window_id is None:
-            self.notify(NO_WINDOW, markup=False)
-            return
-        try:
-            done = await runner(["tmux", "switch-client", "-t", window_id], 3)
-        except (SourceError, OSError) as e:
-            self.notify(f"tmux failed ({type(e).__name__})", severity="warning", markup=False)
-            return
-        if done.rc != 0:
-            self.notify("that window is gone", markup=False)
 
     def _trees(self) -> Snapshot:
         """The freshest worktree data of the two scans, with the latest-published error.

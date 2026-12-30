@@ -4612,12 +4612,13 @@ async def test_reviews_o_without_a_browser_uses_the_system_opener(monkeypatch):
 
 from fluffle.state import HELD, IDLE, SessionState  # noqa: E402
 from glance import needs as needs_module  # noqa: E402
+from glance import sessionops  # noqa: E402
 from glance.config import NeedsConfig  # noqa: E402
 from glance.containermodals import NeedsPicker  # noqa: E402
 
 HELD_ROW = SessionRow(Session("sess-h", "hoppy", "interactive", "idle", "/tmp/h", None, 210,
                               state=SessionState(HELD, "(held) question", None)), "—")
-NEEDS_PANES = "@0\t100\n@5\t500\n"
+NEEDS_PANES = "$0\t@0\t0\t0\t%0\t100\twin\n$0\t@5\t1\t0\t%5\t500\twin\n"  # fluffle.launcher.FIELDS
 NEEDS_PS = "100 1\n500 1\n210 500\n"
 
 
@@ -4655,7 +4656,7 @@ def needs_app(tmp_path, raw: needs_module.Raw, *, items=None, bell=False, rows=(
     return app, state, tmux, notes
 
 
-async def test_needs_enter_on_session_switches_to_its_window(tmp_path, monkeypatch):
+async def test_needs_enter_on_session_goes_to_its_pane(tmp_path, monkeypatch):
     monkeypatch.setenv("TMUX", "/tmp/tmux-1/default,1,0")
     app, state, tmux, notes = needs_app(tmp_path, needs_module.Raw(None), rows=[HELD_ROW])
     async with app.run_test(size=(200, 40)) as pilot:
@@ -4663,9 +4664,10 @@ async def test_needs_enter_on_session_switches_to_its_window(tmp_path, monkeypat
         await pilot.press("exclamation_mark")
         await settle(pilot, lambda: isinstance(app.screen, NeedsPicker))
         await pilot.press("enter")
-        await settle(pilot, lambda: tmux and tmux[-1][1] == "switch-client")
-        assert [a[:2] for a in tmux] == [["tmux", "list-panes"], ["ps", "-A"], ["tmux", "switch-client"]]
-        assert tmux[-1] == ["tmux", "switch-client", "-t", "@5"]
+        await settle(pilot, lambda: notes)
+        assert notes[-1] == "switched to hoppy"  # sessionops.go_to, as enter on the sessions panel
+        assert tmux[:2] == [sessionops.PANES, sessionops.PS]
+        assert tmux[2:] == [["tmux", verb, "-t", "%5"] for verb in ("switch-client", "select-window", "select-pane")]
         state["rows"] = [dataclasses.replace(HELD_ROW, session=dataclasses.replace(
             HELD_ROW.session, state=SessionState(IDLE, "idle", None)))]
         app._wake("sessions", force=True)
@@ -4684,7 +4686,7 @@ async def test_needs_enter_outside_tmux_notifies(tmp_path, monkeypatch):
         await settle(pilot, lambda: isinstance(app.screen, NeedsPicker))
         await pilot.press("enter")
         await settle(pilot, lambda: notes)
-        assert notes[-1] == "not inside tmux: can't switch windows" and tmux == []
+        assert notes[-1] == "not inside tmux: can't switch panes" and tmux == []
 
 
 async def test_needs_enter_on_session_without_a_window_notifies(tmp_path, monkeypatch):
@@ -4695,7 +4697,7 @@ async def test_needs_enter_on_session_without_a_window_notifies(tmp_path, monkey
         await settle(pilot, lambda: "● 1 needs you" in keybar(app))
         app._go_to_need(app._needs[0])
         await settle(pilot, lambda: notes)
-        assert notes[-1] == "can't find that session's tmux window"
+        assert notes[-1] == "hoppy: not running in a tmux pane"
         assert not any(a[1] == "switch-client" for a in tmux)
         notes.clear()
         state["rows"] = []
@@ -4703,7 +4705,7 @@ async def test_needs_enter_on_session_without_a_window_notifies(tmp_path, monkey
         await settle(pilot, lambda: "need" not in keybar(app))
         app._go_to_need(needs_module.Need("session", "hoppy: (held) question", "sess-h"))
         await settle(pilot, lambda: notes)
-        assert notes[-1] == "can't find that session's tmux window"
+        assert notes[-1] == "session no longer listed"
 
 
 async def test_needs_held_requests_counted_and_bell_rings_only_on_a_rise(tmp_path):

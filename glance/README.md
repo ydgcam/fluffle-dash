@@ -117,7 +117,7 @@ States come from each session's transcript, so restarting glance doesn't reset t
 
 The key bar's `● N need you · !` counts, and `!` lists:
 
-- held sessions (not waiting or idle ones). `enter` goes to the session's tmux window (outside tmux, or if no window is found, it only says so);
+- held sessions (not waiting or idle ones). `enter` goes to the session as `enter` on the sessions panel does: its tmux pane (outside tmux, or if it runs in no pane, it only says so);
 - fluffle requests held for your approval;
 - on your PRs, other people's comments, tasks, approvals and change requests;
 - on PRs you review, the same, plus updates such as new pushes.
