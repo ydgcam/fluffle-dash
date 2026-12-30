@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from rich.cells import cell_len, set_cell_size
 from rich.text import Text
 
+from fluffle import state as session_state
 from fluffle.common import clean, tilde  # noqa: F401 (re-exported)
 from glance.priority import LABEL as PRIORITY_LABEL, rank as priority_rank
 from glance.snapshot import Snapshot
@@ -53,6 +54,7 @@ from glance.sources.worktrees import RepoTrees, TreeRow
 WARN = "yellow"
 OK = "green"
 ACCENT = "cyan"
+ERROR = "red"
 ELLIPSIS = "…"
 STATUS_FLAG_CAP = 26  # a flagged status cell, e.g. "In Progress→Ready"
 GAP = "  "
@@ -364,6 +366,19 @@ def _sprint_row(i: Issue, key_w: int, status_w: int, age_w: int, repo_w: int, ag
 # ---- sessions
 
 _GLYPHS = {"busy": ("●", OK), "idle": ("○", "")}
+# A session with a derived state: its colour (glyph and label) and its glyph.
+STATE_STYLE = {session_state.ACTIVE: OK, session_state.SHELL: "blue", session_state.HELD: ERROR,
+               session_state.WAITING: WARN, session_state.IDLE: "dim"}
+STATE_GLYPH = {session_state.ACTIVE: "●", session_state.SHELL: "●", session_state.HELD: "●",
+               session_state.WAITING: "○", session_state.IDLE: "○"}
+_STATE_W = 26
+
+
+def _time_in_state(state: session_state.SessionState | None, now: float) -> str:
+    """The `for` cell: `4m`, `>4m` when that is only a lower bound, '—' when unknown; blank without a state."""
+    if state is None:
+        return ""
+    return (">" if state.floor and state.since is not None else "") + age(state.since, now)
 
 
 def sessions_summary(view: SessionsView | None) -> str:
@@ -376,10 +391,12 @@ def sessions_summary(view: SessionsView | None) -> str:
 def sessions_body(view: SessionsView | None, error: str | None, width: int, now: float,
                   selected: str | None = None, tickets: dict[str, str] | None = None,
                   linked: frozenset[str] = frozenset()) -> Text:
-    """One row per session: state glyph, name, ticket, activity, cwd, fluffle label, age. `selected` (a session id) is
-    reversed. `tickets` maps session id to ticket key; the ticket column shows only when some listed session has a key,
-    and is the first column dropped when the cwd would get too narrow. A session id in `linked` has its state glyph
-    replaced by LINK_MARK (the state column still says it).
+    """One row per session: state glyph, name, ticket, state, cwd, fluffle label, time in state, age. A session
+    without a derived state shows its listed activity instead. `selected` (a session id) is reversed. `tickets` maps
+    session id to ticket key; the ticket column shows only when some listed session has a key, and the time-in-state
+    column only when some session has a state. When the cwd would get too narrow the ticket column is dropped first,
+    then the time in state. A session id in `linked` has its state glyph replaced by LINK_MARK (the state column still
+    says it).
 
     Under the fluffle note (if any) and above the rows sits the column header; sessions_row_line mirrors this layout.
     """
@@ -392,26 +409,38 @@ def sessions_body(view: SessionsView | None, error: str | None, width: int, now:
     if view.fluffle_note:
         lines.append(Text(clean(view.fluffle_note), style=WARN))
     names = [clean(r.session.name) or clean(r.session.session_id)[:8] for r in view.rows]
-    acts = [clean(r.session.activity) for r in view.rows]
+    states = [r.session.state for r in view.rows]
+    acts = [clean(st.label if st else r.session.activity) for r, st in zip(view.rows, states)]
     fluffles = [clean(r.fluffle) for r in view.rows]
     name_w = _col(names + ["name"], 20)
-    act_w = _col(acts + ["state"], 8)
+    act_w = max(_col([a for a, st in zip(acts, states) if st] + ["state"], _STATE_W),
+                _col([a for a, st in zip(acts, states) if not st], 8))
     fluffle_w = _col(fluffles + ["fluffle"], 28)
     ages = [age(r.session.started_at / 1000, now) if r.session.started_at else "" for r in view.rows]
     age_w = max(_col(ages, 4), len("age")) if _col(ages, 4) else 0
-    cwd_w = max(8, width - 2 - name_w - act_w - fluffle_w - age_w - 4 * len(GAP))
+    times = [_time_in_state(st, now) for st in states]
+    for_w = max(_col(times, 6), len("for")) if any(times) else 0
+    spare = width - 2 - name_w - act_w - fluffle_w - age_w - 4 * len(GAP)  # what is left for the cwd
     keys = [clean((tickets or {}).get(r.session.session_id, "")) or "—" for r in view.rows]
     tick_w = _col(keys + ["ticket"], 20) if any(k != "—" for k in keys) else 0
-    if tick_w and width - 2 - name_w - act_w - fluffle_w - age_w - 4 * len(GAP) - tick_w - len(GAP) < 8:
+    if tick_w and spare - tick_w - len(GAP) - (for_w + len(GAP) if for_w else 0) < 8:
         tick_w = 0
-    if tick_w:
-        cwd_w -= tick_w + len(GAP)
+    if for_w and spare - for_w - len(GAP) < 8:
+        for_w = 0
+    cwd_w = max(8, spare - sum(w + len(GAP) for w in (tick_w, for_w) if w))
     if view.rows:
         lines.append(header([("name", name_w), *([("ticket", tick_w)] if tick_w else []),
                              ("state", act_w), ("cwd", cwd_w), ("fluffle", fluffle_w),
+                             *([("for", for_w, "right")] if for_w else []),
                              *([("age", age_w, "right")] if age_w else [])], width, lead="  "))
-    for r, name, key, act, fluffle, started in zip(view.rows, names, keys, acts, fluffles, ages):
-        glyph, colour = ("◆", ACCENT) if r.session.kind == "background" else _GLYPHS.get(act, ("○", "dim"))
+    for r, name, key, act, fluffle, spent, started in zip(view.rows, names, keys, acts, fluffles, times, ages):
+        state = r.session.state
+        if r.session.kind == "background":
+            glyph, colour = "◆", ACCENT
+        elif state:
+            glyph, colour = STATE_GLYPH[state.kind], STATE_STYLE[state.kind]
+        else:
+            glyph, colour = _GLYPHS.get(act, ("○", "dim"))
         row = Text()
         row.append(glyph + " ", style=colour)
         row.append(fit(name, name_w), style="bold")
@@ -419,11 +448,14 @@ def sessions_body(view: SessionsView | None, error: str | None, width: int, now:
         if tick_w:
             row.append(fit(key, tick_w), style="dim" if key == "—" else ACCENT)
             row.append(GAP)
-        row.append(fit(act, act_w), style=OK if act == "busy" else "dim")
+        row.append(fit(act, act_w), style=STATE_STYLE[state.kind] if state else OK if act == "busy" else "dim")
         row.append(GAP)
         row.append(fit(tilde(clean(r.session.cwd)), cwd_w), style="dim")
         row.append(GAP)
         row.append(fit(fluffle, fluffle_w), style=ACCENT if fluffle != NO_FLUFFLE else "dim")
+        if for_w:
+            row.append(GAP)
+            row.append(spent.rjust(for_w), style="dim")
         if age_w:
             row.append(GAP)
             row.append(started.rjust(age_w), style="dim")
@@ -560,7 +592,6 @@ def worktrees_header_line(repos: list[RepoTrees], repo: str, error: str | None) 
 
 # ---- containers
 
-ERROR = "red"
 DASH = "—"
 _KI = 1024
 _UNITS = ("KiB", "MiB", "GiB", "TiB")
