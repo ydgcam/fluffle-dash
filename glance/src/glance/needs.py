@@ -23,6 +23,7 @@ from pathlib import Path
 from fluffle import client
 from fluffle.launcher import PS, parse_ps
 from fluffle.state import HELD
+from glance import sessionops
 from glance.config import NeedsConfig
 from glance.run import Runner
 from glance.snapshot import SourceError
@@ -218,7 +219,7 @@ def collect(raw: Raw, rows: Iterable[SessionRow], items: Iterable[ReviewItem], s
         for row in rows:
             state = row.session.state
             if state is not None and state.kind == HELD:
-                out.append(Need("session", f"{row.session.name}: {state.label}", row.session.session_id))
+                out.append(Need("session", f"{sessionops.label(row.session)}: {state.label}", row.session.session_id))
     if cfg.fluffle and raw.held:
         out.append(Need("fluffle", f"{raw.held} fluffle request{'' if raw.held == 1 else 's'} held for you", None))
     for i in items:

@@ -563,10 +563,14 @@ def read_tail(path: Path, cap: int = TRANSCRIPT_CAP) -> Tail:
                     continue
                 tool_id = block.get("id")
                 if isinstance(tool_id, str) and tool_id not in answered:
-                    pending = PendingTool(str(block.get("name") or "?"), _tool_target(block.get("input")), at or 0.0,
+                    # `at` may be None here: settled below, once the final text's time is known.
+                    pending = PendingTool(str(block.get("name") or "?"), _tool_target(block.get("input")), at,
                                           started.get(tool_id))
     except (OSError, ValueError, RecursionError):
         return EMPTY_TAIL
+    if pending and pending.at is None:
+        # A call with no readable time: the turn's closing text is the nearest; with neither, it can't be placed.
+        pending = pending._replace(at=final_at) if final_at is not None else None
     return Tail(turn_start, oldest, final_at, final_text, pending, step, final_hold(final_text), prev_step,
                 bool(final_text))
 
