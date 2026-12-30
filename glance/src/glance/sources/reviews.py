@@ -38,6 +38,26 @@ ACTIVE = "active"  # requested changes, commented, or created a task
 IDLE = "idle"  # nothing recorded, and the tasks list is known complete
 UNSURE = "unsure"  # nothing in the listing, but the tasks list failed or was cut short: never shown as idle
 
+# What someone else did on a listed PR (PrEvent.kind).
+COMMENT = "comment"
+TASK = "task"
+APPROVAL = "approval"
+CHANGES = "changes"
+UPDATE = "update"
+# Per activity entry key: the event kind, and where its author and time are.
+_ACTIVITY = {
+    "comment": (COMMENT, "user", "created_on"),
+    "approval": (APPROVAL, "user", "date"),
+    "changes_requested": (CHANGES, "user", "date"),
+    "update": (UPDATE, "author", "date"),
+}
+
+
+@dataclass(frozen=True)
+class PrEvent:
+    kind: str
+    at: datetime
+
 
 @dataclass(frozen=True)
 class Reviewer:
@@ -69,6 +89,8 @@ class ReviewItem:
     open_tasks: int | None = 0
     # DRAFT_REVIEW rows: how many of the operator's own pending (unsubmitted) tasks are on the PR.
     my_pending: int = 0
+    # Other people's recent activity and tasks on the PR; None when unknown: the activity call failed.
+    events: tuple[PrEvent, ...] | None = ()
 
 
 @dataclass(frozen=True)
@@ -289,18 +311,46 @@ def _source_branch(pr: dict) -> str:
     return name if isinstance(name, str) else ""
 
 
-def _parse_time(value) -> datetime:
-    """tz-aware datetime from Bitbucket's updated_on; the epoch when it is missing or unparseable."""
+def _time(value) -> datetime | None:
+    """tz-aware datetime from a Bitbucket timestamp; None when it is missing or unparseable."""
     if not isinstance(value, str):
-        return _EPOCH
+        return None
     text = value.strip()
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
         dt = datetime.fromisoformat(text)
     except ValueError:
-        return _EPOCH
+        return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _parse_time(value) -> datetime:
+    """_time, with the epoch for a missing or unparseable updated_on."""
+    return _time(value) or _EPOCH
+
+
+def others_events(activity: list[dict], tasks: list[dict] | None, me: str) -> tuple[PrEvent, ...]:
+    """The activity entries and tasks made by someone else.
+
+    An entry whose author uuid is unknown, or whose time is unreadable, is skipped: it can't be told apart from the
+    operator's own, or from old news.
+    """
+    found: list[tuple[str, object, object]] = []  # (kind, author, time)
+    for entry in activity:
+        if not isinstance(entry, dict):
+            continue
+        for key, (kind, author, at) in _ACTIVITY.items():
+            body = entry.get(key)
+            if isinstance(body, dict):
+                found.append((kind, body.get(author), body.get(at)))
+    found.extend((TASK, t.get("creator"), t.get("created_on")) for t in tasks or [] if isinstance(t, dict))
+    events: list[PrEvent] = []
+    for kind, author, raw in found:
+        who, at = _uuid(author), _time(raw)
+        if who is not None and who != me and at is not None:
+            events.append(PrEvent(kind, at))
+    return tuple(events)
 
 
 def _href(pr: dict) -> str:
@@ -332,6 +382,9 @@ class ReviewsSource:
         self._me: str | None = cfg.me_uuid or None
         # (repo, pr_id) -> (updated_on, fetched_at, tasks) from the last successful, complete tasks fetch.
         self._tasks: dict[tuple[str, int], tuple[str, float, list[dict]]] = {}
+        # (repo, pr_id) -> (updated_on, others' events in the activity) from the last successful activity fetch. Task
+        # events are added on each poll, since a task refetch (task_ttl) can find one without a new updated_on.
+        self._activity: dict[tuple[str, int], tuple[str, tuple[PrEvent, ...]]] = {}
         # Keys of the operator's own PRs from the last successful authored listing; kept while that listing fails.
         self._mine_keys: set[tuple[str, int]] = set()
 
@@ -374,6 +427,26 @@ class ReviewsSource:
         if isinstance(updated, str) and updated:
             self._tasks[(repo, pr_id)] = (updated, self._clock(), tasks)
         return tasks, None
+
+    async def _events_for(self, repo: str, pr: dict, pr_id: int, tasks: list[dict],
+                          me: str) -> tuple[PrEvent, ...] | None:
+        """Other people's events on the PR, the activity fetched only when updated_on differs from the cached one;
+        None if a non-pause error hit the activity call."""
+        updated = pr.get("updated_on")
+        cached = self._activity.get((repo, pr_id))
+        if cached is not None and cached[0] == updated:
+            events = cached[1]
+        else:
+            try:
+                events = others_events(await self._client.pr_activity(repo, pr_id), None, me)
+            except BitbucketError as exc:
+                if _backs_off(exc):
+                    raise
+                # Not cached, so the next fetch tries again.
+                return None
+            if isinstance(updated, str) and updated:
+                self._activity[(repo, pr_id)] = (updated, events)
+        return events + others_events([], tasks, me)
 
     async def _mine(self, me: str, errors: dict[str, str]) -> tuple[list[ReviewItem], set[tuple[str, int]]]:
         """The operator's own open PRs in the configured repos that need a response, and every key seen.
@@ -432,6 +505,7 @@ class ReviewsSource:
                 reviewers=reviewers_of(pr, seen_tasks, complete=tasks is not None and partial is None, me=me),
                 open_tasks=open_tasks(tasks),
                 my_pending=pending or 0,
+                events=await self._events_for(repo, pr, pr_id, seen_tasks, me),
             ))
         self._mine_keys = seen
         return items, seen
@@ -478,6 +552,7 @@ class ReviewsSource:
                 pending = my_pending(tasks, me)
                 kind = _with_pending(kind, pending, read=tasks is not None)
                 title = pr.get("title")
+                seen_tasks = tasks if tasks is not None else partial or []
                 items.append(ReviewItem(
                     kind=kind,
                     repo=repo,
@@ -486,10 +561,10 @@ class ReviewsSource:
                     url=_href(pr),
                     updated=_parse_time(pr.get("updated_on")),
                     draft=draft,
-                    reviewers=reviewers_of(pr, tasks if tasks is not None else partial or [],
-                                           complete=tasks is not None, me=me),
+                    reviewers=reviewers_of(pr, seen_tasks, complete=tasks is not None, me=me),
                     open_tasks=open_tasks(tasks),
                     my_pending=pending or 0,
+                    events=await self._events_for(repo, pr, pr_id, seen_tasks, me),
                 ))
         if outages and len(outages) == len(self._cfg.repos):
             # Every repo hit a 5xx or a network error: one error, so the Poller backs off and keeps the last data.
@@ -501,5 +576,6 @@ class ReviewsSource:
         keep = seen | (self._mine_keys if MY_PRS_ERROR in errors else mine_seen)
         # Drop cache entries for PRs no longer open; a repo whose list call failed keeps its entries.
         self._tasks = {k: v for k, v in self._tasks.items() if k in keep or k[0] in errors}
+        self._activity = {k: v for k, v in self._activity.items() if k in keep or k[0] in errors}
         items.sort(key=lambda i: (_ORDER.get(i.kind, len(_ORDER)), i.updated))
         return ReviewsView(items, errors)

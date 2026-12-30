@@ -328,19 +328,28 @@ async def test_tasks_exactly_at_the_cap_without_next_is_complete():
 async def test_tasks_state_and_creator_uuid():
     values = [
         {"id": 1, "state": "RESOLVED", "pending": False, "content": {"raw": "fix"},
-         "creator": {"uuid": ME, "display_name": "Y"}},
+         "created_on": "2026-12-02T10:00:00+00:00", "creator": {"uuid": ME, "display_name": "Y"}},
         {"id": 2, "state": "UNRESOLVED", "pending": True, "creator": {"display_name": "No Uuid"}},
         {"id": 3, "state": "UNRESOLVED", "pending": "no"},
     ]
     c, _, seen = make(lambda req: page(values))
     out = await c.tasks("repo-a", 5)
     assert out == [
-        {"state": "RESOLVED", "pending": False, "creator": {"uuid": ME}},
-        {"state": "UNRESOLVED", "pending": True, "creator": {"uuid": None}},
-        {"state": "UNRESOLVED", "pending": None, "creator": {"uuid": None}},  # not a bool: unknown
+        {"state": "RESOLVED", "pending": False, "creator": {"uuid": ME}, "created_on": "2026-12-02T10:00:00+00:00"},
+        {"state": "UNRESOLVED", "pending": True, "creator": {"uuid": None}, "created_on": None},
+        {"state": "UNRESOLVED", "pending": None, "creator": {"uuid": None}, "created_on": None},  # not a bool: unknown
     ]
     assert seen[0].url.params["pagelen"] == "100"
-    assert seen[0].url.params["fields"] == "values.state,values.pending,values.creator.uuid,next"
+    assert seen[0].url.params["fields"] == "values.state,values.pending,values.creator.uuid,values.created_on,next"
+
+
+async def test_pr_activity_request():
+    nxt = API_BASE + "/repositories/example-workspace/repo-a/pullrequests/5/activity?ctx=2"
+    c, _, seen = make(lambda req: page([{"update": {}}, "odd"], nxt))
+    assert await c.pr_activity("repo-a", 5) == [{"update": {}}]
+    assert len(seen) == 1  # the first page only: it holds the newest activity
+    assert seen[0].url.path == "/2.0/repositories/example-workspace/repo-a/pullrequests/5/activity"
+    assert dict(seen[0].url.params) == {"pagelen": "50"}
 
 
 async def test_non_dict_page_unexpected():
@@ -529,7 +538,7 @@ async def test_truncated_tasks_carry_the_partial_list():
         await c.tasks("repo-a", 3)
     assert isinstance(ei.value, BitbucketError)
     assert str(ei.value) == "bitbucket: too many tasks"
-    assert ei.value.partial == [{"state": "UNRESOLVED", "pending": None, "creator": {"uuid": "{r}"}}] * 4
+    assert ei.value.partial == [{"state": "UNRESOLVED", "pending": None, "creator": {"uuid": "{r}"}, "created_on": None}] * 4
     assert ei.value.pause is False and ei.value.status is None and ei.value.retry_after is None
     assert ei.value.__cause__ is None and ei.value.__context__ is None
     assert "{r}" not in repr(ei.value)
