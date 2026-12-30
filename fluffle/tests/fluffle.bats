@@ -389,3 +389,130 @@ echo s-member'
     [[ "$output" != *"fluffle is off"* ]] || false
     teardown_env
 }
+
+# ---- held record: permission prompts, written and cleared in the fast path for every session
+
+setup_held() {
+    export FLUFFLE_HELD_DIR="$TEST_ROOT/held"
+    rm "$FLUFFLE_ENABLED_FILE"  # the held record doesn't depend on fluffle being on
+}
+
+# hook EVENT JSON
+hook() { run bash -c 'printf "%s" "$1" | "$2" "$3" 2>&1' _ "$2" "$HOOK" "$1"; }
+
+seed_held() {
+    mkdir -p "$FLUFFLE_HELD_DIR"
+    for sid in "$@"; do printf '1\nmsg\n' > "$FLUFFLE_HELD_DIR/$sid"; done
+}
+
+assert_record() {  # SID MESSAGE
+    [ "$(wc -l < "$FLUFFLE_HELD_DIR/$1" | tr -d ' ')" = 2 ]
+    sed -n 1p "$FLUFFLE_HELD_DIR/$1" | grep -qE '^[0-9]+$'
+    [ "$(sed -n 2p "$FLUFFLE_HELD_DIR/$1")" = "$2" ]
+}
+
+@test "held: notify permission_prompt writes the record without python" {
+    setup_held
+    hook notify '{"session_id":"s-1","notification_type":"permission_prompt","message":"Claude needs to use Bash"}'
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    assert_record s-1 "Claude needs to use Bash"
+    [ "$(stat -c %a "$FLUFFLE_HELD_DIR" 2>/dev/null || stat -f %Lp "$FLUFFLE_HELD_DIR")" = 700 ]
+    [ "$(ls -A "$FLUFFLE_HELD_DIR")" = s-1 ]
+    [ "$(grep -c venvpython "$STUB_LOG")" = 0 ]
+}
+
+@test "held: notify elicitation_dialog writes the record, a multi-line message on one line" {
+    setup_held
+    hook notify '{"session_id":"s-1","notification_type":"elicitation_dialog","message":"pick one\nof these"}'
+    [ "$status" -eq 0 ]
+    assert_record s-1 "pick one of these"
+}
+
+@test "held: notify idle_prompt writes nothing, whatever its message says" {
+    setup_held
+    hook notify '{"session_id":"s-1","notification_type":"idle_prompt","message":"waiting for permission"}'
+    [ "$status" -eq 0 ]
+    [ ! -e "$FLUFFLE_HELD_DIR" ]
+}
+
+@test "held: notify without notification_type falls back to the message" {
+    setup_held
+    hook notify '{"session_id":"s-1","message":"Claude is waiting for your input"}'
+    [ "$status" -eq 0 ]
+    [ ! -e "$FLUFFLE_HELD_DIR" ]
+    hook notify '{"session_id":"s-1","message":"Claude needs your Permission to use Bash"}'
+    [ "$status" -eq 0 ]
+    assert_record s-1 "Claude needs your Permission to use Bash"
+}
+
+@test "held: the default dir is under HOME" {
+    setup_held
+    unset FLUFFLE_HELD_DIR
+    hook notify '{"session_id":"s-1","notification_type":"permission_prompt","message":"m"}'
+    [ -f "$HOME/.local/state/fluffle/held/s-1" ]
+}
+
+@test "held: drain, stop and end remove the session's record and leave others" {
+    setup_held
+    for event in drain stop end; do
+        seed_held s-1 s-2
+        hook "$event" '{"session_id":"s-1"}'
+        [ "$status" -eq 0 ]
+        [ ! -e "$FLUFFLE_HELD_DIR/s-1" ]
+        [ -e "$FLUFFLE_HELD_DIR/s-2" ]
+    done
+    [ "$(grep -c venvpython "$STUB_LOG")" = 0 ]
+}
+
+@test "held: a member's payload still reaches python after the record is cleared" {
+    export FLUFFLE_HELD_DIR="$TEST_ROOT/held"
+    seed_held s-member
+    hook stop '{"session_id":"s-member"}'
+    [ "$status" -eq 0 ]
+    [ ! -e "$FLUFFLE_HELD_DIR/s-member" ]
+    [ "$(cat "$TEST_ROOT/stdin.log")" = '{"session_id":"s-member"}' ]
+}
+
+@test "held: drain with an empty held dir does not run jq" {
+    setup_held
+    mkdir -p "$FLUFFLE_HELD_DIR"
+    stub_cmd jq 'exit 1'
+    hook drain '{"session_id":"s-1"}'
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ ! -s "$STUB_LOG" ]
+}
+
+@test "held: a session id with a slash writes and removes nothing" {
+    setup_held
+    hook notify '{"session_id":"../x","notification_type":"permission_prompt","message":"m"}'
+    [ "$status" -eq 0 ]
+    [ ! -e "$TEST_ROOT/x" ]
+    [ ! -e "$FLUFFLE_HELD_DIR" ]
+    seed_held s-1
+    : > "$TEST_ROOT/x"
+    for event in drain stop end notify; do
+        hook "$event" '{"session_id":"../x","notification_type":"permission_prompt","message":"m"}'
+        [ "$status" -eq 0 ]
+        [ -e "$TEST_ROOT/x" ]
+        [ ! -s "$TEST_ROOT/x" ]
+        [ "$(ls -A "$FLUFFLE_HELD_DIR")" = s-1 ]
+    done
+}
+
+@test "held: without jq, every event exits quietly and touches nothing" {
+    setup_held
+    seed_held s-1
+    mkdir -p "$TEST_ROOT/nojq"
+    for tool in bash cat date mkdir mktemp mv rm; do ln -s "$(command -v "$tool")" "$TEST_ROOT/nojq/$tool"; done
+    export FLUFFLE_ENABLED_FILE="$TEST_ROOT/fluffle.enabled"
+    : > "$FLUFFLE_ENABLED_FILE"
+    for event in notify drain stop end; do
+        run bash -c 'export PATH="$4"; printf "%s" "$1" | "$2" "$3" 2>&1' _ \
+            '{"session_id":"s-1","notification_type":"permission_prompt","message":"m"}' "$HOOK" "$event" "$TEST_ROOT/nojq"
+        [ "$status" -eq 0 ]
+        [ -z "$output" ]
+    done
+    [ "$(cat "$FLUFFLE_HELD_DIR/s-1")" = "$(printf '1\nmsg')" ]
+}
