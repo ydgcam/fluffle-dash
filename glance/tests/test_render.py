@@ -1151,6 +1151,32 @@ def test_sessions_ticket_drops_before_for():
     assert not any("ticket" in h and "for" not in h for h in heads)
 
 
+def test_sessions_narrow_shrinks_state_then_fluffle_and_keeps_age():
+    name, fluffle = "worker-number-one", "alpha/worker-number-one"
+    state = SessionState(session_state.HELD, "(held) permission mcp__server__tool", 900.0)
+    s = dataclasses.replace(_stated(name, "s1", state), started_at=100_000.0, cwd="/srv/app")
+    view = SessionsView([SessionRow(s, fluffle)], None)
+    cells = {}
+    for width in (70, 80):
+        out = render.sessions_body(view, None, width, 1000.0)
+        head, row = out.split("\n")
+        assert all(cell_len(line) <= width for line in lines(out))
+        assert head.plain.endswith("age") and row.plain.endswith("15m")
+        assert "for" not in head.plain.split() and "/srv/app" in row.plain
+        cells[width] = (_cell(row, "(held)")[0], _cell(row, "alpha/")[0])
+    # The state gives way first; the fluffle only once the state is at its minimum.
+    assert [cell_len(c) for c in cells[80]] == [19, 23]
+    assert [cell_len(c) for c in cells[70]] == [12, 20]
+    assert all(c.endswith("…") for c in cells[70]) and cells[80][1] == fluffle
+
+
+def test_sessions_fluffle_shrinks_no_further_than_its_minimum():
+    state = SessionState(session_state.HELD, "(held) permission mcp__server__tool", 900.0)
+    view = SessionsView([SessionRow(_stated("w" * 20, "s1", state), "alpha/worker-number-one")], None)
+    row = render.sessions_body(view, None, 60, 1000.0).split("\n")[1]
+    assert cell_len(_cell(row, "(held)")[0]) == 12 and cell_len(_cell(row, "alpha/")[0]) == 10
+
+
 def test_sessions_row_line():
     view = _sessions_view()
     assert render.sessions_row_line(view, None, "s1") == 1
