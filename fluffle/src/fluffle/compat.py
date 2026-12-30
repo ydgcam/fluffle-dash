@@ -12,6 +12,8 @@ change in any release:
   Its `user` lines and `queued_command` attachments hold what the human typed (first_prompts), and its `tool_use`
   blocks what the session did lately (recent_actions). The current turn (its start, pending tool call and the tk
   breadcrumbs in the assistant's text) comes from the `user`/`assistant` lines and their `timestamp` (read_tail).
+  A `call-started` line (`toolUseId`, `timestamp`) marks when a tool call began running, after any permission
+  prompt; older transcripts have none, so read_tail treats one only as evidence that a call has started.
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook). A Stop payload's
   `transcript_path` and `last_assistant_message` give the turn's closing text (hook.stop_state).
@@ -455,6 +457,7 @@ class PendingTool(NamedTuple):
     name: str
     head: str  # what it aimed at, clipped and redacted
     at: float
+    started_at: float | None = None  # when it began running (its `call-started` line); None when not recorded
 
 
 class Tail(NamedTuple):
@@ -506,9 +509,15 @@ def read_tail(path: Path, cap: int = TRANSCRIPT_CAP) -> Tail:
     final_text = ""
     in_previous = False  # walked past the newest turn's start
     answered: set[str] = set()  # tool_use ids with a result, which is always newer than the call
+    started: dict[str, float] = {}  # tool_use id -> when it began running, also newer than the call
     try:
         for line in _lines_back(path, cap):
             entry = _main_entry(line)
+            if entry and entry.get("type") == "call-started":
+                tool_id, at = entry.get("toolUseId"), _epoch(entry.get("timestamp"))
+                if isinstance(tool_id, str) and at is not None:
+                    started.setdefault(tool_id, at)
+                continue
             if not entry or entry.get("type") not in ("user", "assistant"):
                 continue
             at = _epoch(entry.get("timestamp"))
@@ -538,7 +547,8 @@ def read_tail(path: Path, cap: int = TRANSCRIPT_CAP) -> Tail:
                     continue
                 tool_id = block.get("id")
                 if isinstance(tool_id, str) and tool_id not in answered:
-                    pending = PendingTool(str(block.get("name") or "?"), _tool_target(block.get("input")), at or 0.0)
+                    pending = PendingTool(str(block.get("name") or "?"), _tool_target(block.get("input")), at or 0.0,
+                                          started.get(tool_id))
     except (OSError, ValueError, RecursionError):
         return EMPTY_TAIL
     held = next((b for b in reversed(breadcrumbs(final_text)) if b.held), None)

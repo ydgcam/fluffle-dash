@@ -47,6 +47,13 @@ def test_permission_record_may_predate_the_tool_by_a_second(held_at, kind):
     assert derive_state("busy", tail(pending=pending("Bash", "pytest")), held_at).kind == kind
 
 
+@pytest.mark.parametrize("started_at,kind", [(None, HELD), (49.9, HELD), (50.0, SHELL), (52.0, SHELL)])
+def test_permission_record_counts_only_until_the_call_starts(started_at, kind):
+    # held at 51: a call that started at or after the record (less a second) was approved
+    t = tail(pending=compat.PendingTool("Bash", "pytest", 45.0, started_at), turn_start=10.0)
+    assert derive_state("busy", t, 51.0).kind == kind
+
+
 def test_stale_permission_record_is_ignored():
     s = derive_state("busy", tail(pending=pending("Bash", "pytest"), turn_start=10.0), 20.0)
     assert (s.kind, s.label, s.since) == (SHELL, "shell pytest", 10.0)

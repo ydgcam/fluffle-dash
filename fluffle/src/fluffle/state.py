@@ -55,8 +55,10 @@ def derive_state(activity: str, tail: compat.Tail | None, held_at: float | None)
     pending = tail.pending
     if pending and pending.name in _ASKING_TOOLS:
         return SessionState(HELD, f"(held) {_ASKING_TOOLS[pending.name]}", pending.at)
-    # A record older than the pending call belongs to an earlier prompt; the second absorbs clock rounding.
-    if pending and held_at is not None and held_at >= pending.at - 1:
+    # A record older than the pending call belongs to an earlier prompt; the second absorbs clock rounding. Once the
+    # call has started running (where Claude Code records that), a record from before the start was approved.
+    if (pending and held_at is not None and held_at >= pending.at - 1
+            and (pending.started_at is None or pending.started_at < held_at - 1)):
         return SessionState(HELD, f"(held) permission {pending.name}", held_at)
 
     if not busy:

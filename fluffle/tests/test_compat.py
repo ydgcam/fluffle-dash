@@ -451,6 +451,35 @@ def test_tail_pending_is_the_newest_unanswered_call(tmp_path):
     assert tail.pending == compat.PendingTool("Read", "/repo/a.py", _epoch(1))
 
 
+def _started(second: int, tool_id: str, **extra) -> dict:
+    return {"type": "call-started", "timestamp": _at(second), "toolUseId": tool_id, "name": "Bash", **extra}
+
+
+def test_tail_call_started_sample_marks_the_pending_call_started():
+    tail = compat.read_tail(FIX / "claude-transcript-call-started.jsonl")
+    assert tail.pending.name == "Bash"
+    assert tail.pending.at == datetime(2026, 12, 15, 20, 0, 2, tzinfo=UTC).timestamp()
+    assert tail.pending.started_at == datetime(2026, 12, 15, 20, 0, 9, tzinfo=UTC).timestamp()
+
+
+def test_tail_pending_without_call_started_has_no_start(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "go"),
+        _say(1, _use("t1", command="ls")),
+        _started(2, "other"),
+        _started(3, "t1", isSidechain=True),
+    ))
+    assert tail.pending == compat.PendingTool("Bash", "ls", _epoch(1))
+    assert tail.pending.started_at is None
+
+
+def test_tail_call_started_records_when_the_pending_call_began(tmp_path):
+    tail = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, _use("t1", command="ls")), _started(4, "t1")))
+    assert tail.pending == compat.PendingTool("Bash", "ls", _epoch(1), _epoch(4))
+    assert tail.oldest == _epoch(0)
+
+
 def test_tail_tool_result_and_meta_do_not_start_a_turn(tmp_path):
     tail = compat.read_tail(_jsonl(
         tmp_path,
