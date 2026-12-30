@@ -430,9 +430,8 @@ class Breadcrumb(NamedTuple):
     done: bool
 
 
-def breadcrumbs(text: str) -> list[Breadcrumb]:
-    """The breadcrumb lines in `text`, in order, skipping any quoted inside a ``` fence."""
-    found: list[Breadcrumb] = []
+def unfenced_lines(text: str):
+    """The lines of `text` outside ``` fences, without the fence marks; an unclosed fence runs to the end."""
     fence = 0  # the open fence's length; 0 outside one
     for line in text.splitlines():
         if mark := _FENCE_RE.match(line):
@@ -440,10 +439,14 @@ def breadcrumbs(text: str) -> list[Breadcrumb]:
                 fence = len(mark[1])
             elif len(mark[1]) >= fence and not mark[2].strip():
                 fence = 0
-        elif not fence and (m := BREADCRUMB_RE.match(line)):
-            found.append(Breadcrumb(m["skill"], m["step"] or "", m["need"] or m["label"] or "",
-                                    bool(m["held"]), bool(m["done"])))
-    return found
+        elif not fence:
+            yield line
+
+
+def breadcrumbs(text: str) -> list[Breadcrumb]:
+    """The breadcrumb lines in `text`, in order, skipping any quoted inside a ``` fence."""
+    return [Breadcrumb(m["skill"], m["step"] or "", m["need"] or m["label"] or "", bool(m["held"]), bool(m["done"]))
+            for line in unfenced_lines(text) if (m := BREADCRUMB_RE.match(line))]
 
 
 class PendingTool(NamedTuple):
