@@ -5,9 +5,10 @@ Three steps, each skipped when it is already done:
 1. The on switch: ~/.config/fluffle/enabled (fluffle.paths.enabled).
 2. The hooks in Claude Code's settings.json: Stop runs `fluffle-hook stop` (the session waits for mail), and
    PostToolUse and UserPromptSubmit run `fluffle-hook drain` (collect anything waiting); Notification and
-   SessionEnd run `fluffle-hook notify` / `end` (record a permission prompt as held / clear it). A hook already present
-   under any path counts, so a hook installed elsewhere is never duplicated. The old file is backed up and
-   the new one written in one step; a settings.json that doesn't parse is never touched.
+   SessionEnd run `fluffle-hook notify` / `end` (record a permission prompt as held / clear it), and a Bash
+   PreToolUse runs `fluffle-hook shell`. Inside tmux each also marks the session's window with its state. A hook
+   already present under any path counts, so a hook installed elsewhere is never duplicated. The old file is backed
+   up and the new one written in one step; a settings.json that doesn't parse is never touched.
 3. The MCP server, registered at user scope with `claude mcp add`.
 
 It prints the plan first. `--print` stops there; otherwise it asks, or applies with `--yes` (needed when stdin
@@ -27,13 +28,14 @@ from pathlib import Path
 from . import compat, paths
 from .common import tilde, write_atomic
 
-# (event, fluffle-hook verb, extra fields of the hook entry)
+# (event, fluffle-hook verb, extra fields of the hook entry, extra fields of its group)
 HOOKS = (
-    ("Stop", "stop", {"asyncRewake": True, "timeout": 7200}),
-    ("PostToolUse", "drain", {"timeout": 5}),
-    ("UserPromptSubmit", "drain", {"timeout": 5}),
-    ("Notification", "notify", {"timeout": 5}),  # records a permission prompt as held, for glance
-    ("SessionEnd", "end", {"timeout": 5}),  # clears that record
+    ("Stop", "stop", {"asyncRewake": True, "timeout": 7200}, {}),
+    ("PostToolUse", "drain", {"timeout": 5}, {}),
+    ("UserPromptSubmit", "drain", {"timeout": 5}, {}),
+    ("Notification", "notify", {"timeout": 5}, {}),  # records a permission prompt as held, for glance
+    ("SessionEnd", "end", {"timeout": 5}, {}),  # clears that record
+    ("PreToolUse", "shell", {"timeout": 5}, {"matcher": "Bash"}),  # marks the tmux window: a shell command runs
 )
 MCP_NAME = "fluffle"
 MCP_TIMEOUT = 60
@@ -58,7 +60,7 @@ def has_hook(settings: dict, event: str, verb: str) -> bool:
     return False
 
 
-def missing_hooks(settings: dict) -> list[tuple[str, str, dict]]:
+def missing_hooks(settings: dict) -> list[tuple[str, str, dict, dict]]:
     return [h for h in HOOKS if not has_hook(settings, h[0], h[1])]
 
 
@@ -66,12 +68,12 @@ def hook_entry(hook_path: str, verb: str, extra: dict) -> dict:
     return {"type": "command", "command": f"{shlex.quote(hook_path)} {verb}", **extra}
 
 
-def with_hooks(settings: dict, hook_path: str, missing: list[tuple[str, str, dict]]) -> dict:
+def with_hooks(settings: dict, hook_path: str, missing: list[tuple[str, str, dict, dict]]) -> dict:
     """A copy of `settings` with one new hook group per missing event, appended after the existing ones."""
     new = json.loads(json.dumps(settings))
     hooks = new.setdefault("hooks", {})
-    for event, verb, extra in missing:
-        hooks.setdefault(event, []).append({"hooks": [hook_entry(hook_path, verb, extra)]})
+    for event, verb, extra, group in missing:
+        hooks.setdefault(event, []).append({**group, "hooks": [hook_entry(hook_path, verb, extra)]})
     return new
 
 
@@ -137,7 +139,7 @@ def main(argv, *, stdin, stdout, stderr, which: Callable = shutil.which, run: Ca
         else:
             new = with_hooks(current, hook_path, missing)
             new_text = _dump(new)
-            for event, verb, _ in missing:
+            for event, verb, *_ in missing:
                 out(f"add  hook {event}: {shlex.quote(hook_path)} {verb}\n")
             diff = difflib.unified_diff(text.splitlines(keepends=True), new_text.splitlines(keepends=True),
                                         tilde(str(settings_path)), tilde(str(settings_path)) + " (new)")

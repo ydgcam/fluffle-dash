@@ -13,7 +13,8 @@ change in any release:
   blocks what the session did lately (recent_actions). The current turn (its start, pending tool call and the tk
   breadcrumbs in the assistant's text) comes from the `user`/`assistant` lines and their `timestamp` (read_tail).
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
-  on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
+  on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook). A Stop payload's
+  `transcript_path` and `last_assistant_message` give the turn's closing text (hook.stop_state).
   bin/fluffle-hook also reads a Notification payload's `notification_type` (`permission_prompt`,
   `elicitation_dialog`, `elicitation_url_dialog` or `agent_needs_input`; without that field, a `message` mentioning permission) to record a session as held (read_held).
 - The orphan tagger's CLI flags (fluffle.orphans.tagger_argv): `claude -p --tools "" --strict-mcp-config

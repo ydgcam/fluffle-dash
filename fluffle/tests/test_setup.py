@@ -70,7 +70,7 @@ def fluffle_commands(data):
 
 
 EXPECTED = {("Stop", f"{HOOK} stop"), ("PostToolUse", f"{HOOK} drain"), ("UserPromptSubmit", f"{HOOK} drain"),
-            ("Notification", f"{HOOK} notify"), ("SessionEnd", f"{HOOK} end")}
+            ("Notification", f"{HOOK} notify"), ("SessionEnd", f"{HOOK} end"), ("PreToolUse", f"{HOOK} shell")}
 
 
 # ---- fresh machine
@@ -152,7 +152,9 @@ def test_hooks_present_under_another_path_count(home):
                       "PostToolUse": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook drain"}]}],
                       "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'/x y/fluffle-hook' drain"}]}],
                       "Notification": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook notify"}]}],
-                      "SessionEnd": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook end"}]}]}}
+                      "SessionEnd": [{"hooks": [{"type": "command", "command": "~/bin/fluffle-hook end"}]}],
+                      "PreToolUse": [{"matcher": "Bash",
+                                      "hooks": [{"type": "command", "command": "~/bin/fluffle-hook shell"}]}]}}
     (home / ".claude" / "settings.json").write_text(json.dumps(data))
     code, out, err, _ = run(home, "--print", claude=Claude(registered=True))
     assert "ok   hooks" in out
@@ -167,7 +169,7 @@ def test_an_older_setup_gains_only_the_tmux_state_hooks(home):
     code, out, err, _ = run(home, "--yes", claude=Claude(registered=True))
     assert code == 0, err
     added = fluffle_commands(settings(home)) - fluffle_commands(data)
-    assert added == {("Notification", f"{HOOK} notify"), ("SessionEnd", f"{HOOK} end")}
+    assert added == {("Notification", f"{HOOK} notify"), ("SessionEnd", f"{HOOK} end"), ("PreToolUse", f"{HOOK} shell")}
 
 
 def test_only_missing_events_are_added(home):
@@ -177,7 +179,17 @@ def test_only_missing_events_are_added(home):
     cmds = fluffle_commands(settings(home))
     assert cmds == {("Stop", "~/bin/fluffle-hook stop"), ("PostToolUse", f"{HOOK} drain"),
                     ("UserPromptSubmit", f"{HOOK} drain"), ("Notification", f"{HOOK} notify"),
-                    ("SessionEnd", f"{HOOK} end")}
+                    ("SessionEnd", f"{HOOK} end"), ("PreToolUse", f"{HOOK} shell")}
+
+
+def test_setup_installs_pretooluse_bash_with_group_matcher(home):
+    code, out, err, _ = run(home, "--yes")
+    assert code == 0, err
+    data = settings(home)
+    assert data["hooks"]["PreToolUse"] == [
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": f"{HOOK} shell", "timeout": 5}]}]
+    assert setup.has_hook(data, "PreToolUse", "shell")
+    assert all("matcher" not in g for event, groups in data["hooks"].items() if event != "PreToolUse" for g in groups)
 
 
 def test_unreadable_settings_are_never_overwritten(home):

@@ -175,10 +175,12 @@ class TmuxRecorder:
 def test_tmux_state_sets_and_clears_the_window_option():
     rec = TmuxRecorder()
     env = {"TMUX": "/tmp/t,1,0", "TMUX_PANE": "%3"}
-    hook.tmux_state("waiting", env, rec)
+    hook.tmux_state("held", env, rec)
     hook.tmux_state(None, env, rec)
-    assert rec.calls == [["tmux", "set-option", "-w", "-t", "%3", "@claude_state", "waiting"],
-                         ["tmux", "set-option", "-wu", "-t", "%3", "@claude_state"]]
+    assert rec.calls == [["tmux", "set-option", "-w", "-t", "%3", "@claude_state", "held"],
+                         ["tmux", "refresh-client", "-S"],
+                         ["tmux", "set-option", "-wu", "-t", "%3", "@claude_state"],
+                         ["tmux", "refresh-client", "-S"]]
 
 
 @pytest.mark.parametrize("env", [{}, {"TMUX": "x"}, {"TMUX_PANE": "%1"}])
@@ -193,18 +195,169 @@ def test_tmux_state_never_raises(exc):
     hook.tmux_state("working", {"TMUX": "x", "TMUX_PANE": "%1"}, TmuxRecorder(exc))
 
 
-@pytest.mark.parametrize("event, state", [("stop", "waiting"), ("drain", "working"), ("notify", "waiting"),
-                                          ("end", None)])
-def test_each_event_marks_the_window(event, state, monkeypatch, capsys):
+def test_events():
+    assert hook.EVENTS == ("stop", "drain", "notify", "end", "shell", "mark")
+
+
+# ---- what Stop marks: the turn's closing text, read back from the transcript
+
+def _at(second):
+    return f"2026-01-01T10:00:{second:02d}.000Z"
+
+
+def _user(second, text):
+    return {"type": "user", "timestamp": _at(second), "message": {"role": "user", "content": text}}
+
+
+def _say(second, text):
+    return {"type": "assistant", "timestamp": _at(second),
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def _transcript(tmp_path, *entries):
+    path = tmp_path / "session.jsonl"
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    return str(path)
+
+
+def _never_sleep(seconds):
+    raise AssertionError("slept")
+
+
+HELD_REPLY = "Spec written.\n\nApprove it?\n▸ tk start-ticket · held · approve the spec"
+
+
+def test_stop_state_tk_checkpoint_is_held(tmp_path):
+    path = _transcript(tmp_path, _user(0, "go"), _say(1, HELD_REPLY))
+    assert hook.stop_state({"transcript_path": path}, sleep=_never_sleep) == "held"
+
+
+def test_stop_state_question_is_waiting(tmp_path):
+    path = _transcript(tmp_path, _user(0, "go"), _say(1, "Both work. Want me to take the second?"))
+    assert hook.stop_state({"transcript_path": path}, sleep=_never_sleep) == "waiting"
+
+
+def test_stop_state_plain_reply_is_none(tmp_path):
+    path = _transcript(tmp_path, _user(0, "go"), _say(1, "Done: the tests pass."))
+    assert hook.stop_state({"transcript_path": path}, sleep=_never_sleep) is None
+
+
+def test_stop_state_uses_last_assistant_message_over_the_transcript(tmp_path):
+    # The transcript isn't guaranteed to hold the final message at Stop: the payload's copy wins.
+    path = _transcript(tmp_path, _user(0, "go"), _say(1, "Want me to take the second?"))
+    payload = {"transcript_path": path}
+    assert hook.stop_state({**payload, "last_assistant_message": "Done."}, sleep=_never_sleep) is None
+    assert hook.stop_state({**payload, "last_assistant_message": HELD_REPLY}, sleep=_never_sleep) == "held"
+    plain = _transcript(tmp_path, _user(0, "go"), _say(1, "Done."))
+    assert hook.stop_state({"transcript_path": plain, "last_assistant_message": "Shall I push it?"},
+                           sleep=_never_sleep) == "waiting"
+
+
+def test_stop_state_without_a_transcript_reads_the_message(tmp_path):
+    assert hook.stop_state({"last_assistant_message": "Shall I push it?"}, sleep=_never_sleep) == "waiting"
+    assert hook.stop_state({"transcript_path": str(tmp_path / "gone.jsonl"), "last_assistant_message": HELD_REPLY},
+                           sleep=_never_sleep) == "held"
+
+
+def test_stop_state_rereads_once_when_the_final_text_is_not_flushed(tmp_path):
+    path = _transcript(tmp_path, _user(0, "go"))
+    slept = []
+
+    def flush(seconds):
+        slept.append(seconds)
+        with open(path, "a") as f:
+            f.write(json.dumps(_say(1, "Want me to take the second?")) + "\n")
+    assert hook.stop_state({"transcript_path": path}, sleep=flush) == "waiting"
+    assert slept == [0.2]
+
+
+def test_stop_state_rereads_only_once(tmp_path):
+    path = _transcript(tmp_path, _user(0, "go"))
+    slept = []
+    assert hook.stop_state({"transcript_path": path}, sleep=slept.append) is None
+    assert slept == [0.2]
+
+
+@pytest.mark.parametrize("message", [None, "", 3])
+def test_stop_state_ignores_an_unusable_message(tmp_path, message):
+    path = _transcript(tmp_path, _user(0, "go"), _say(1, "Want me to take the second?"))
+    assert hook.stop_state({"transcript_path": path, "last_assistant_message": message},
+                           sleep=_never_sleep) == "waiting"
+
+
+@pytest.mark.parametrize("payload", [{}, {"transcript_path": 3}, {"transcript_path": ""}])
+def test_stop_state_without_a_transcript_path_is_none(payload):
+    assert hook.stop_state(payload, sleep=_never_sleep) is None
+
+
+# ---- which events mark, and in what order
+
+@pytest.fixture
+def in_tmux(monkeypatch):
+    monkeypatch.setenv("TMUX", "/tmp/t,1,0")
+    monkeypatch.setenv("TMUX_PANE", "%3")
+
+
+@pytest.fixture
+def marks(monkeypatch):
     seen = []
-    monkeypatch.setattr(hook, "tmux_state", lambda s: seen.append(s))
+    monkeypatch.setattr(hook, "tmux_state", lambda s: seen.append(("mark", s)))
+    monkeypatch.setattr(hook, "stop_state", lambda payload: payload.get("want"))
+    return seen
+
+
+def test_mark_sets_option_and_exits_0(in_tmux, marks, monkeypatch, capsys):
+    monkeypatch.setattr(hook.client, "call", lambda *a, **kw: pytest.fail("mark never talks to fluffled"))
+    code, out, err = run_hook("mark", {"session_id": "s", "want": "held"}, monkeypatch, capsys)
+    assert (code, out, err) == (0, "", "")
+    assert marks == [("mark", "held")]
+
+
+def test_mark_clears_the_option_for_a_plain_reply(in_tmux, marks, monkeypatch, capsys):
+    code, *_ = run_hook("mark", {"session_id": "s"}, monkeypatch, capsys)
+    assert code == 0 and marks == [("mark", None)]
+
+
+def test_stop_marks_before_it_waits(in_tmux, marks, monkeypatch, capsys):
+    def wait(op, *, timeout=5.0):
+        marks.append(("wait", op["op"]))
+        return {"ok": True, "text": ""}
+    monkeypatch.setattr(hook.client, "call", wait)
+    code, *_ = run_hook("stop", {"session_id": "s", "want": "waiting"}, monkeypatch, capsys)
+    assert code == 0 and marks == [("mark", "waiting"), ("wait", "wait")]
+
+
+@pytest.mark.parametrize("broken", ["stop_state", "tmux_state"])
+def test_stop_still_waits_when_marking_fails(broken, in_tmux, marks, monkeypatch, capsys):
+    def boom(*a, **kw):
+        raise ValueError("unreadable transcript")
+    monkeypatch.setattr(hook, broken, boom)
+    waited = []
+
+    def wait(op, *, timeout=5.0):
+        waited.append(op["op"])
+        return {"ok": True, "text": ""}
+    monkeypatch.setattr(hook.client, "call", wait)
+    code, out, err = run_hook("stop", {"session_id": "s", "want": "held"}, monkeypatch, capsys)
+    assert (code, out, err) == (0, "", "") and waited == ["wait"]
+    code, out, err = run_hook("mark", {"session_id": "s", "want": "held"}, monkeypatch, capsys)
+    assert (code, out, err) == (0, "", "") and waited == ["wait"]
+
+def test_outside_tmux_stop_and_mark_read_no_transcript(monkeypatch, capsys):
+    monkeypatch.setattr(hook, "stop_state", lambda payload: pytest.fail("read the transcript outside tmux"))
     monkeypatch.setattr(hook.client, "call", lambda op, *, timeout=5.0: {"ok": True, "text": ""})
-    code, out, err = run_hook(event, {"session_id": "s"}, monkeypatch, capsys)
-    assert code == 0 and out == "" and seen == [state]
+    for event in ("stop", "mark"):
+        code, out, err = run_hook(event, {"session_id": "s"}, monkeypatch, capsys)
+        assert (code, out, err) == (0, "", "")
 
 
-def test_no_session_id_marks_nothing(monkeypatch, capsys):
-    seen = []
-    monkeypatch.setattr(hook, "tmux_state", lambda s: seen.append(s))
-    code, *_ = run_hook("notify", {}, monkeypatch, capsys)
-    assert code == 0 and seen == []
+@pytest.mark.parametrize("event", ["drain", "notify", "end", "shell"])
+def test_events_bash_marks_mark_nothing_here(event, in_tmux, marks, monkeypatch, capsys):
+    monkeypatch.setattr(hook.client, "call", lambda op, *, timeout=5.0: {"ok": True, "text": ""})
+    code, out, err = run_hook(event, {"session_id": "s", "want": "held"}, monkeypatch, capsys)
+    assert (code, out, err) == (0, "", "") and marks == []
+
+
+def test_no_session_id_marks_nothing(in_tmux, marks, monkeypatch, capsys):
+    code, *_ = run_hook("mark", {"want": "held"}, monkeypatch, capsys)
+    assert code == 0 and marks == []
