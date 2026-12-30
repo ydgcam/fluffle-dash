@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 
 from textual._time import get_time
 from textual.app import App
@@ -65,9 +66,9 @@ class Host(App):
         self.push_screen(self._modal)
 
 
-def _modal(mutate=None, refine=None, proposals=None, view=None, branches=None, down=None):
-    return AutoAssign(proposals or _proposals(), view or _view(), _digests(), mutate or Mutate(), refine,
-                      branch_of=lambda cwd: (branches or {}).get(cwd), down=down or (lambda: False))
+def _modal(mutate=None, refine=None, proposals=None, view=None, branches=None, down=None, digests=None):
+    return AutoAssign(proposals or _proposals(), view or _view(), digests or _digests(), mutate or Mutate(), refine,
+                      branch_of=lambda sid: (branches or {}).get(sid), down=down or (lambda: False))
 
 
 def rows_of(modal):
@@ -113,7 +114,7 @@ async def test_rows_render_untrusted_names_plainly():
 
 async def test_enter_invites_existing_with_brief():
     mutate = Mutate()
-    modal = _modal(mutate, branches={"/work/app": "main"})
+    modal = _modal(mutate, branches={"o1": "main"})
     async with Host(modal).run_test() as pilot:
         await pilot.pause()
         await pilot.press("enter")
@@ -124,6 +125,20 @@ async def test_enter_invites_existing_with_brief():
         await pilot.pause()
         assert mutate.ops == [invite(1, "o1", "app@main")]
         assert rows_of(modal)[0].startswith("✓ alpha")
+
+
+async def test_member_name_uses_the_worksite_branch_of_the_session_not_its_directory():
+    # o1's cached branch is by session id; with none cached, its digest's (where it works now) names it.
+    digests = _digests()
+    digests["o1"] = replace(digests["o1"], branch="ABC-2-fix")
+    for branches, name in (({"o1": "ABC-3-x", "/work/app": "wrong"}, "app@ABC-3-x"), ({}, "app@ABC-2-fix")):
+        mutate = Mutate()
+        modal = _modal(mutate, branches=branches, digests=digests)
+        async with Host(modal).run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+        assert mutate.ops == [invite(1, "o1", name)]
 
 
 async def test_enter_on_new_group_creates_fluffle_once_then_invites_each():

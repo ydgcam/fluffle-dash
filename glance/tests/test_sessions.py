@@ -2,13 +2,13 @@ import json
 
 import pytest
 
-from fluffle import client, compat
+from fluffle import client
+from fluffle.worksite import NOWHERE, Worksite
 from glance.run import Completed
 from glance.snapshot import SourceError
 from glance.sources.sessions import (
     Roster,
     Session,
-    WorkDirs,
     fetch_sessions,
     merge,
     parse_agents,
@@ -98,42 +98,65 @@ async def test_fetch_ok():
     assert view.rows[0].fluffle == "alpha/one"
 
 
+DEMO2 = Worksite("/r-DEMO-2", "/r", "DEMO-2-fix", "DEMO-2", "work")
+
+
 async def test_fetch_fills_where_each_session_works_now():
     asked = []
 
-    def work_dir(sid):
-        asked.append(sid)
-        return compat.Trail("/tmp/a", ("/tmp/a-DEMO-1/src/x.py",))
+    def resolver(sid, launch_cwd, name):
+        asked.append((sid, launch_cwd, name))
+        return DEMO2
 
-    view = await fetch_sessions(_runner(ROWS), lambda: {"fluffles": [], "members": []}, work_dir=work_dir)
-    assert asked == ["s1"]
+    view = await fetch_sessions(_runner(ROWS), lambda: {"fluffles": [], "members": []}, resolver=resolver)
+    assert asked == [("s1", "/tmp/a", "n")]
     got = view.rows[0].session
-    assert got.cwd == "/tmp/a" and got.work_cwd == "/tmp/a" and got.work_paths == ("/tmp/a-DEMO-1/src/x.py",)
+    assert got.cwd == "/tmp/a" and got.worksite == DEMO2
 
 
-async def test_fetch_without_a_transcript_leaves_where_it_works_blank():
-    view = await fetch_sessions(_runner(ROWS), lambda: {"fluffles": [], "members": []}, work_dir=lambda sid: None)
-    assert view.rows[0].session.work_cwd is None and view.rows[0].session.work_paths == ()
+async def test_fetch_keeps_only_live_sessions_in_the_resolver():
+    class Resolver:
+        def __init__(self):
+            self.kept = []
+
+        def __call__(self, sid, launch_cwd, name):
+            return NOWHERE
+
+        def keep(self, sids):
+            self.kept.append(set(sids))
+
+    resolver = Resolver()
+    view = await fetch_sessions(_runner(ROWS), lambda: {"fluffles": [], "members": []}, resolver=resolver)
+    assert resolver.kept == [{"s1"}]
+    assert view.rows[0].session.worksite == NOWHERE
 
 
-def test_work_dirs_rereads_a_transcript_only_when_it_changes(tmp_path, monkeypatch):
-    from fluffle import compat
+async def test_fetch_resolves_from_the_transcript(tmp_path):
+    from fluffle import worksite
     d = tmp_path / "projects" / "-tmp-a"
     d.mkdir(parents=True)
-    t = d / "s1.jsonl"
-    t.write_text(json.dumps({"type": "user", "cwd": "/tmp/a"}) + "\n")
-    reads = []
-    real = compat.work_trail
-    monkeypatch.setattr(compat, "work_trail", lambda path, *a, **k: reads.append(path) or real(path, *a, **k))
-    dirs = WorkDirs({"CLAUDE_CONFIG_DIR": str(tmp_path)})
-    assert dirs("s1") == compat.Trail("/tmp/a", ())
-    assert dirs("s1").cwd == "/tmp/a" and len(reads) == 1
-    with t.open("a") as f:
-        f.write(json.dumps({"type": "user", "cwd": "/tmp/a-DEMO-1"}) + "\n")
-    assert dirs("s1") == compat.Trail("/tmp/a-DEMO-1", ("/tmp/a-DEMO-1",)) and len(reads) == 2
-    assert dirs("nope") is None
-    t.unlink()
-    assert dirs("s1") is None
+    (d / "s1.jsonl").write_text(json.dumps({"type": "user", "cwd": "/tmp/a",
+                                            "message": {"content": "start on DEMO-7"}}) + "\n")
+    resolver = worksite.Resolver({"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    view = await fetch_sessions(_runner(ROWS), lambda: {"fluffles": [], "members": []}, resolver=resolver)
+    got = view.rows[0].session.worksite
+    assert (got.key, got.source) == ("DEMO-7", "declared")
+
+
+async def test_one_session_that_fails_to_resolve_does_not_break_the_others():
+    rows = [*ROWS, {"sessionId": "s2", "kind": "interactive", "status": "idle", "name": "m", "cwd": "/tmp/b"}]
+
+    def resolver(sid, launch_cwd, name):
+        if sid == "s1":
+            raise ValueError("lstat: embedded null character")
+        return DEMO2
+
+    view = await fetch_sessions(_runner(rows), lambda: {"fluffles": [], "members": []}, resolver=resolver)
+    assert [(r.session.session_id, r.session.worksite) for r in view.rows] == [("s1", None), ("s2", DEMO2)]
+
+
+def test_a_session_has_no_worksite_until_one_is_resolved():
+    assert _sess("s1").worksite is None
 
 
 async def test_fetch_agents_failure_raises():

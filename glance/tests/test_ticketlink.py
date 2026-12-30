@@ -1,6 +1,8 @@
-import dataclasses
 from datetime import datetime, timezone
 
+from fluffle import worksite
+from fluffle.worksite import Worksite
+from glance import ticketlink
 from glance.sources.containers import Container
 from glance.sources.reviews import ReviewItem
 from glance.sources.sessions import Session
@@ -39,10 +41,15 @@ def test_worktree_for_deepest_wins():
     assert worktree_for("/r//wt/a/src/", ["/r/wt/a/"]) == "/r/wt/a"
 
 
+def test_key_in_branch_is_the_worksite_one():
+    assert ticketlink.key_in_branch is worksite.key_in_branch
+    assert "key_in_branch" in ticketlink.__all__
+
+
 def test_build_unkeyed_nested_worktree_blocks_outer_key():
     idx = build(
         [_repo(("/r", "DEMO-5-x"), ("/r/wt/a", "main"))],
-        [_session("/r/wt/a/src")],
+        [_session("/r/wt/a/src", worksite=Worksite("/r/wt/a", "/r", "main", None, "shell"))],
         [_container(wt_worktree="/r/wt/a/src")],
         None,
         None,
@@ -57,8 +64,13 @@ def _repo(*trees):
     return RepoTrees("/r", rows, None)
 
 
-def _session(cwd, sid="s1"):
-    return Session(sid, "n", "interactive", "idle", cwd, None, None)
+def _session(cwd, sid="s1", worksite=None):
+    return Session(sid, "n", "interactive", "idle", cwd, None, None, worksite=worksite)
+
+
+def _at(key, tree="/r", source="work"):
+    """A session's worksite on `key` (None for a branch with no key)."""
+    return Worksite(tree, "/r", f"{key}-x" if key else "main", key, source)
 
 
 def _container(**kw):
@@ -76,7 +88,7 @@ def _review(repo, pr_id, title):
 def test_build_links_worktree_session_container_review():
     idx = build(
         [_repo(("/r", "main"), ("/r/wt/a", "DEMO-1-cart"))],
-        [_session("/r/wt/a/src")],
+        [_session("/r", worksite=_at("DEMO-1", "/r/wt/a"))],
         [_container(wt_worktree="/r/wt/a", wt_service="shop")],
         [_review("ws/shop", 7, "unrelated title")],
         TicketPrs(frozenset({"DEMO-1"}), (PullRequest("ws/shop", 7, "DEMO-1-cart", "t", "OPEN"),)),
@@ -90,27 +102,25 @@ def test_build_links_worktree_session_container_review():
     assert idx.of_container == {("docker", "cid1"): "DEMO-1"}
 
 
-def test_session_links_by_where_it_works_now_not_where_it_launched():
-    # start-ticket launches in the main clone (on another ticket's branch), then works in the new ticket's worktree.
+def test_session_links_by_its_worksite_key_not_where_it_launched():
+    # start-ticket launches in the main clone (on another ticket's branch); the resolver says where it works now.
     repos = [_repo(("/r", "DEMO-1-cart"), ("/r-DEMO-2", "DEMO-2-fix"))]
-    moved = dataclasses.replace(_session("/r"), work_cwd="/r-DEMO-2/src")
-    idx = build(repos, [moved], None, None, None)
-    assert idx.of_session == {"s1": "DEMO-2"}
-    assert build(repos, [_session("/r")], None, None, None).of_session == {"s1": "DEMO-1"}  # no transcript cwd yet
+    on_two = _session("/r", worksite=_at("DEMO-2", "/r-DEMO-2"))
+    assert build(repos, [on_two], None, None, None).of_session == {"s1": "DEMO-2"}
+    # The key is the worksite's, even when the main clone it launched in is on DEMO-1 and its tree is not listed.
+    declared = _session("/r", worksite=Worksite(None, "/r", None, "DEMO-2", "declared"))
+    assert build(repos, [declared], None, None, None).of_session == {"s1": "DEMO-2"}
+    assert build(None, [declared], None, None, None).sessions == {"DEMO-2": ("s1",)}
 
 
-def test_session_links_by_the_worktree_its_tool_calls_aim_at():
-    # start-ticket again, as it really runs: the shell never leaves the main clone (Claude Code resets `cd` outside the
-    # session's working directories), so the sibling worktree shows up only in the paths its tool calls aim at.
+def test_session_with_no_worksite_key_links_to_nothing():
     repos = [_repo(("/r", "DEMO-1-cart"), ("/r-DEMO-2", "DEMO-2-fix"))]
-    s = dataclasses.replace(_session("/r"), work_cwd="/r",
-                            work_paths=("/r-DEMO-2", "/r/.claude/docs/DEMO-2-spec.md", "/r-DEMO-2/src/a.py", "/r"))
-    assert build(repos, [s], None, None, None).of_session == {"s1": "DEMO-2"}
-    # The newest path in a worktree wins. A worktree's own .claude/ (specs, notes) and paths in no worktree don't count.
-    back = dataclasses.replace(s, work_paths=("/tmp/x", "/r/.claude/docs/a.md", "/r/app.py", "/r-DEMO-2/src/a.py"))
-    assert build(repos, [back], None, None, None).of_session == {"s1": "DEMO-1"}
-    stray = dataclasses.replace(s, work_paths=("/tmp/x", "/r/.claude/docs/a.md"))
-    assert build(repos, [stray], None, None, None).of_session == {"s1": "DEMO-1"}  # falls back to the shell's cwd
+    keyless = _session("/r", worksite=Worksite("/r", "/r", "main", None, "launch"))
+    nowhere = _session("/r", worksite=worksite.NOWHERE)
+    unresolved = _session("/r")  # no worksite yet: the launch dir's DEMO-1 branch must not be used
+    for s in (keyless, nowhere, unresolved):
+        idx = build(repos, [s], None, None, None)
+        assert idx.of_session == {} and idx.sessions == {}
 
 
 def test_build_review_without_ticket_pr_matches_title():

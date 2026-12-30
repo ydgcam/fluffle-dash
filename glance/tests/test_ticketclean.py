@@ -1,5 +1,6 @@
 import dataclasses
 
+from fluffle.worksite import Worksite
 from glance import dockerops, ticketlink
 from glance.sources.containers import Container
 from glance.sources.sessions import Session
@@ -151,26 +152,30 @@ def test_plan_busy_session_blocks_session_and_worktree():
 
 def test_plan_session_launched_elsewhere_but_working_in_the_worktree_blocks_it():
     # start-ticket: launched in the main clone, working in the ticket's worktree.
-    moved = dataclasses.replace(session(cwd=MAIN, activity="busy"), work_cwd=WT + "/src")
+    moved = dataclasses.replace(session(cwd=MAIN, activity="busy"),
+                                worksite=Worksite(WT, MAIN, "DEMO-1-cart", "DEMO-1", "work"))
     [p] = setup(sessions=[moved])
-    session_step, wt_step = p.steps
-    assert "busy" in session_step.blocked
-    assert wt_step.blocked
-
-
-def test_plan_session_whose_tool_calls_work_in_the_worktree_blocks_it():
-    # The shell stays in the main clone; the session edits the worktree by absolute path.
-    working = dataclasses.replace(session(cwd=MAIN, activity="busy"), work_cwd=MAIN, work_paths=(WT + "/src/a.py",))
-    [p] = setup(sessions=[working])
     session_step, wt_step = p.steps
     assert "busy" in session_step.blocked
     assert wt_step.blocked
 
 
 def test_plan_session_launched_in_the_worktree_still_counts_after_it_moves_away():
-    moved = dataclasses.replace(session(activity="busy"), work_cwd="/elsewhere")
+    moved = dataclasses.replace(session(activity="busy"),
+                                worksite=Worksite("/r/other", "/r/other", "main", None, "work"))
     [p] = setup(sessions=[moved])
     assert p.steps[-1].blocked
+
+
+def test_plan_resolves_each_listed_worktree_once(monkeypatch):
+    import os
+    real = os.path.realpath
+    asked = []
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: asked.append(p) or real(p, *a, **k))
+    sessions = [dataclasses.replace(session(cwd=MAIN, sid=f"s{n}"),
+                                    worksite=Worksite(WT, MAIN, "DEMO-1-cart", "DEMO-1", "work")) for n in range(3)]
+    setup(sessions=sessions)
+    assert len(asked) == 2 + len(sessions)  # each listed worktree (MAIN, WT) once, plus each session's tree
 
 
 def test_plan_background_session_never_stopped():

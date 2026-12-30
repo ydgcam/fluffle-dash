@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from fluffle.worksite import Worksite
 from rich.cells import cell_len
 
 import glance.__main__ as glance_main
@@ -4740,7 +4741,13 @@ async def test_app_session_rows_show_ticket():
         return [replace(repo, rows=[replace(row, tree=replace(row.tree, branch="DEMO-1-x"))
                                     if row.tree.path == TREE else row for row in repo.rows]) for repo in repos]
 
+    async def sessions() -> SessionsView:  # the resolver puts it on the worktree's ticket
+        s = Session("s1", "scratch-session", "interactive", "busy", "/repos/shop", None, None,
+                    worksite=Worksite(TREE, "/repos/shop", "DEMO-1-x", "DEMO-1", "work"))
+        return SessionsView([SessionRow(s, "alpha/tui")], None)
+
     src.worktrees = worktrees
+    src.sessions = sessions
     app = GlanceApp(config(), sources=src)
     async with app.run_test(size=(140, 40)) as pilot:
         await settle(pilot, lambda: "DEMO-1" in body(app, "sessions"))
@@ -4762,8 +4769,9 @@ def link_app() -> GlanceApp:
                    ]))
 
     async def sessions() -> SessionsView:
-        return SessionsView([SessionRow(Session(f"s{n}", f"sess-{n}", "interactive", "busy", path + "/src", None, None),
-                                        "—") for n, path in enumerate(LINK_TREES.values(), 1)], None)
+        return SessionsView([SessionRow(Session(f"s{n}", f"sess-{n}", "interactive", "busy", path + "/src", None, None,
+                                                worksite=Worksite(path, "/repos/shop", f"{key}-work", key, "work")),
+                                        "—") for n, (key, path) in enumerate(LINK_TREES.items(), 1)], None)
 
     async def worktrees(untracked: bool) -> list[RepoTrees]:
         rows = [TreeRow(Worktree(path, "def", f"{key}-work", False, False, None, None), TreeStatus(0, 0, 0), None)

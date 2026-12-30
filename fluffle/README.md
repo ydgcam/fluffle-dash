@@ -103,6 +103,8 @@ Running sessions that are in no fluffle (other than the Big Bun) are listed in a
 
 `U` proposes a fluffle for all of them at once: an existing one, a new one shared with other unassigned sessions, or no match. Proposals come from weighted tags that sessions have in common with each other and with fluffle members. They show at once from repo, ticket keys, branch and directories, then are refined with topic tags from one `claude -p` call. Nothing changes until you accept.
 
+Repo, branch and the first ticket key come from where a session works now, not the directory it launched in (for a ticket session, usually the repo's main clone, on some other ticket's branch). That is the checkout its own and its subagents' edits, commits and test runs point at, else the ticket it was started for (`/start-ticket KEY`, its first prompt or its name). It is read from the session's transcript and the checkout's `.git` files, so a branch switch shows at once. Further ticket keys come from the session's name and first prompts, never from file paths it touched. The unassigned pane resolves each row's branch the same way every 5 seconds.
+
 | Key | Action |
 |---|---|
 | `enter` | accept the highlighted proposal |
@@ -123,6 +125,8 @@ fluffle orphans --no-model          # no topic call
 fluffle orphans --score tags.json   # use your own topic tags: {"tags": {sid: {"topic:<words>": 1-3}}}
 fluffle orphans --json              # keys: orphans, members, tags, proposals, model
 ```
+
+In `--json`, each digest in `orphans` and `members` has `sid`, `name`, `cwd` (where the session launched), `status`, `repo`, `branch`, `prompts`, `actions`, `paths`, `tickets` and `tree`: the checkout it works in now, or `null` when that isn't known.
 
 You can also ask the Big Bun. It reads the sessions with `bigbun_orphans`, writes the topic tags itself, scores them with `bigbun_orphans_score` and reports the proposals. It never adds a session; you do that with `U`.
 

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from glance import dockerops
 from glance.sources.containers import Container
 from glance.sources.sessions import Session
-from glance.sources.worktrees import RepoTrees, session_tree
+from glance.sources.worktrees import RepoTrees, real_worktrees, session_tree
 from glance.sprint_flags import PullRequest, TicketPrs
 from glance.ticketlink import TicketIndex, worktree_for
 
@@ -171,6 +171,7 @@ def plan(
     """
     locked = {row.tree.path for repo in repos for row in repo.rows if row.tree.locked is not None}
     all_trees = [row.tree.path for repo in repos for row in repo.rows]
+    real = real_worktrees(all_trees)
     plans = []
     for key in sorted(cands):
         worktrees = cands[key]
@@ -194,7 +195,7 @@ def plan(
             container_steps.append(step)
         for session in sessions:
             # Where it works now or where it launched: start-ticket sessions launch in the main clone.
-            working = session_tree(session, all_trees)
+            working = session_tree(session, all_trees, real)
             tree = (mine.get(working) if working else None) or _owner(session.cwd, all_trees, mine)
             if tree is None:
                 continue

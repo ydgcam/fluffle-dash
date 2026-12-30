@@ -1,7 +1,9 @@
 import asyncio
 import dataclasses
+import os
 from pathlib import Path
 
+from fluffle.worksite import NOWHERE, Worksite
 from glance.run import Completed
 from glance.snapshot import SourceError
 from glance.sources.sessions import Session
@@ -263,20 +265,56 @@ def test_session_counts_nested_tree_deepest_wins():
     assert session_counts(repos, sessions) == {"/r": 1, "/r/.claude/worktrees/x": 1}
 
 
+def _at(tree, source="work"):
+    return Worksite(tree, "/r", "b", None, source)
+
+
 def test_session_counts_go_by_where_a_session_works_now():
-    repos = [_rt("/r", "/r-DEMO-2")]
-    moved = dataclasses.replace(_s("/r"), work_cwd="/r-DEMO-2/src")
-    assert session_counts(repos, [moved]) == {"/r-DEMO-2": 1}
-
-
-def test_session_counts_follow_tool_call_paths_into_a_sibling_or_claude_worktree():
     repos = [_rt("/r", "/r-DEMO-2", "/r/.claude/worktrees/x")]
-    sibling = dataclasses.replace(_s("/r"), work_cwd="/r", work_paths=("/r-DEMO-2/src/a.py", "/r/app.py"))
-    claude_wt = dataclasses.replace(_s("/r"), work_paths=("/r/.claude/worktrees/x/src/a.py",))
-    notes = dataclasses.replace(_s("/r-DEMO-2"), work_paths=("/r/.claude/docs/spec.md",))
-    assert session_counts(repos, [sibling, claude_wt, notes]) == {
-        "/r-DEMO-2": 2, "/r/.claude/worktrees/x": 1,
-    }
+    moved = dataclasses.replace(_s("/r"), worksite=_at("/r-DEMO-2"))
+    claude_wt = dataclasses.replace(_s("/r"), worksite=_at("/r/.claude/worktrees/x"))
+    assert session_counts(repos, [moved, claude_wt]) == {"/r-DEMO-2": 1, "/r/.claude/worktrees/x": 1}
+
+
+def test_session_counts_fall_back_to_the_launch_dir_only_with_nothing_resolved():
+    repos = [_rt("/r", "/r-DEMO-2")]
+    # A declared ticket with no checkout on it yet: it works nowhere listed, so it counts nowhere.
+    declared = dataclasses.replace(_s("/r"), worksite=Worksite(None, "/r", None, "DEMO-2", "declared"))
+    nowhere = dataclasses.replace(_s("/r-DEMO-2/src"), worksite=NOWHERE)  # no transcript, say
+    unlisted = dataclasses.replace(_s("/r"), worksite=_at("/elsewhere"))
+    assert session_counts(repos, [declared, nowhere, unlisted]) == {"/r-DEMO-2": 1}
+
+
+def test_session_tree_matches_a_worktree_listed_through_a_symlinked_parent(tmp_path):
+    from glance.sources.worktrees import session_tree
+    real = tmp_path / "real"
+    (real / "shop-DEMO-2" / "src").mkdir(parents=True)
+    (real / "shop").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    listed = [str(link / "shop"), str(link / "shop-DEMO-2")]
+    s = dataclasses.replace(_s(str(link / "shop")), worksite=_at(os.path.realpath(real / "shop-DEMO-2")))
+    assert session_tree(s, listed) == str(link / "shop-DEMO-2")  # the path as listed
+    assert session_counts([_rt(*listed)], [s]) == {str(link / "shop-DEMO-2"): 1}
+    deeper = dataclasses.replace(s, worksite=_at(os.path.realpath(real / "shop-DEMO-2" / "src")))
+    assert session_tree(deeper, [*listed, str(real)]) == str(link / "shop-DEMO-2")  # deepest wins
+
+
+def test_session_counts_resolve_each_listed_worktree_once_not_once_per_session(monkeypatch):
+    real = os.path.realpath
+    asked = []
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: asked.append(p) or real(p, *a, **k))
+    listed = ["/r", "/r-DEMO-2", "/r-DEMO-3"]
+    sessions = [dataclasses.replace(_s("/r"), worksite=_at(f"/r-DEMO-{n}")) for n in (2, 3, 2, 3)]
+    assert session_counts([_rt(*listed)], sessions) == {"/r-DEMO-2": 2, "/r-DEMO-3": 2}
+    assert len(asked) == len(listed) + len(sessions)  # each listed worktree once, plus each session's tree
+
+
+def test_session_tree_takes_a_precomputed_real_path_map():
+    from glance.sources.worktrees import real_worktrees, session_tree
+    listed = ["/r", "/r-DEMO-2"]
+    s = dataclasses.replace(_s("/r"), worksite=_at("/r-DEMO-2/src"))
+    assert session_tree(s, listed, real_worktrees(listed)) == session_tree(s, listed) == "/r-DEMO-2"
 
 
 def test_session_counts_normalizes_and_exact():

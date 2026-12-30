@@ -13,14 +13,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
-from fluffle import compat, naming, paths
+from fluffle import compat, naming, paths, worksite
 from fluffle.text import full_text, plain
 
 STRUCTURAL_WEIGHTS = {"repo": 3.0, "ticket": 3.0, "branch": 2.0, "dir": 1.0, "path": 1.0}
-TICKET_RE = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
-# Standards, algorithms and the like that are written like ticket keys (UTF-8, RFC-2119).
-NOT_TICKET_PREFIXES = frozenset({"UTF", "ISO", "SHA", "RFC", "PEP", "GPT", "CVE", "TLS", "SSL", "HTTP", "MD", "AES",
-                                 "RSA", "IPV", "UTC", "GMT", "ES", "ECMA", "IEEE", "PR"})
+TICKET_RE = worksite.TICKET_KEY_RE  # kept importable; the ticket rules live in fluffle.worksite
+NOT_TICKET_PREFIXES = worksite.NOT_TICKET_PREFIXES
 PATH_DIRS_MAX = 8
 MIN_SCORE = 3.0  # the least a shared-tag score must reach to mean anything
 MARGIN = 1.25  # how far the best fluffle must lead the runner-up
@@ -127,12 +125,13 @@ class Digest:
     name: str
     cwd: str
     status: str
-    repo: str | None  # the repo root's basename; a worktree's is its main repo's
-    branch: str | None
+    repo: str | None  # the basename of the main clone of where it works now (else of its launch dir's repo)
+    branch: str | None  # the live branch of the checkout it works in now (fluffle.worksite)
     prompts: tuple[str, ...]  # the human's first prompts, oldest first
     actions: tuple[str, ...]  # recent tool calls, newest first
     paths: tuple[str, ...]  # top-level repo dirs worked in, most frequent first
-    tickets: tuple[str, ...]
+    tickets: tuple[str, ...]  # its worksite's key first, then keys in its name and first prompts
+    tree: str | None = None  # the checkout it works in now; `cwd` is where it launched
 
 
 def repo_root(cwd: str) -> str | None:
@@ -190,10 +189,6 @@ def _top_dirs(paths: tuple[str, ...], root: str) -> tuple[str, ...]:
     return tuple(name for name, _ in dirs.most_common(PATH_DIRS_MAX))
 
 
-def _ticket_keys(text: str) -> list[str]:
-    return [k for k in TICKET_RE.findall(text) if k.split("-")[0] not in NOT_TICKET_PREFIXES]
-
-
 def _safe(read: Callable, default):
     """`read()`, or `default` on any failure: a digest loses a field rather than raising."""
     try:
@@ -202,13 +197,25 @@ def _safe(read: Callable, default):
         return default
 
 
-def digest(session: dict, *, git_root: Callable[[str], str | None] = repo_root,
-           branch: Callable[[str], str | None] = naming.git_branch, env=None) -> Digest:
-    """What `session` (a listing row) is working on. Never raises. Blocks: call it off the UI loop."""
+_RESOLVER = worksite.Resolver()  # shared by every digest with the default env: parsed transcripts are cached per file
+
+Resolve = Callable[[str, str | None, str | None], worksite.Worksite]  # (session id, launch cwd, name) -> worksite
+
+
+def digest(session: dict, *, resolver: Resolve | None = None, git_root: Callable[[str], str | None] = repo_root,
+           env=None) -> Digest:
+    """What `session` (a listing row) is working on. Never raises. Blocks: call it off the UI loop.
+
+    Repo, branch, the `dir` tag and the first ticket come from where the session works now (`resolver`, default a
+    fluffle.worksite.Resolver), not from its launch dir: a ticket session launches in its repo's main clone, which
+    sits on some other ticket's branch. `git_root` finds the launch dir's repo only when the worksite has no main
+    clone. Keys in touched paths are not tickets: sessions read other tickets' worktrees and specs."""
     sid, name, cwd = (str(session.get(k) or "") for k in ("sessionId", "name", "cwd"))
+    if resolver is None:
+        resolver = _RESOLVER if env is None else worksite.Resolver(env)
+    site = _safe(lambda: resolver(sid, cwd or None, name or None), worksite.NOWHERE)
     transcript = _safe(lambda: compat.transcript_path(sid, env), None)
-    root = _safe(lambda: git_root(cwd), None)
-    head = _safe(lambda: branch(cwd), None)
+    root = site.main or _safe(lambda: git_root(cwd), None)
     prompts, actions, touched, dirs = (), (), (), ()
     if transcript:
         prompts = _safe(lambda: tuple(compat.first_prompts(transcript)), ())
@@ -216,19 +223,21 @@ def digest(session: dict, *, git_root: Callable[[str], str | None] = repo_root,
         touched = _safe(lambda: compat.work_trail(transcript).paths, ())
         if root:
             dirs = _safe(lambda: _top_dirs(touched, root), ())
-    tickets = dict.fromkeys(t for text in (head or "", name, *prompts, *touched) for t in _ticket_keys(text))
+    keys = [site.key] if site.key else []
+    tickets = dict.fromkeys([*keys, *(t for text in (name, *prompts) for t in worksite.ticket_keys(text))])
     return Digest(sid=sid, name=name, cwd=cwd, status=str(session.get("activity") or session.get("status") or ""),
-                  repo=os.path.basename(root) if root else None, branch=head, prompts=prompts, actions=actions,
-                  paths=dirs, tickets=tuple(tickets))
+                  repo=os.path.basename(root) if root else None, branch=site.branch, prompts=prompts,
+                  actions=actions, paths=dirs, tickets=tuple(tickets), tree=site.tree)
 
 
 def structural_tags(d: Digest, home: str | None = None) -> dict[str, float]:
     """`d`'s `<kind>:<value>` tags and their weights. The home directory and its direct children say nothing about
     the work, so they give no `dir:` tag."""
     home = os.path.normpath(home or str(Path.home()))
-    cwd = os.path.normpath(d.cwd) if d.cwd else ""
-    generic = cwd == home or os.path.dirname(cwd) == home
-    found = [("repo", d.repo), ("branch", d.branch), ("dir", "" if generic else os.path.basename(cwd)),
+    where = d.tree or d.cwd  # where it works now, else where it launched
+    where = os.path.normpath(where) if where else ""
+    generic = where == home or os.path.dirname(where) == home
+    found = [("repo", d.repo), ("branch", d.branch), ("dir", "" if generic else os.path.basename(where)),
              *(("ticket", t) for t in d.tickets), *(("path", p) for p in d.paths)]
     tags = {}
     for kind, raw in found:
@@ -495,6 +504,7 @@ def collect(view: View, *, model: bool, extra: dict[str, dict[str, float]] | Non
             wanted[sid] = rows.get(sid) or {"sessionId": sid, "name": m["name"], "cwd": m["cwd"] or ""}
     with ThreadPoolExecutor(max_workers=DIGEST_WORKERS) as pool:
         digests = dict(zip(wanted, pool.map(digest, wanted.values())))
+    _RESOLVER.keep(set(wanted))  # the shared resolver's cache holds only sessions still worth digesting
 
     state, topical = "off", {}
     if extra is not None:
@@ -516,8 +526,9 @@ def rescore(view: View, digests: dict[str, Digest], tags: dict[str, dict[str, fl
 
 def run_orphans(view: View, *, model: bool, extra: dict[str, dict[str, float]] | None = None,
                 run=subprocess.run) -> dict:
-    """`collect`, as the plain data `fluffle orphans --json` prints. "orphans" and "members" are digests: one per
-    proposal, and one per member session in View member order (none when there are no orphans)."""
+    """`collect`, as the plain data `fluffle orphans --json` prints. "orphans" and "members" are digests (every
+    Digest field, `tree` included): one per proposal, and one per member session in View member order (none when
+    there are no orphans)."""
     digests, tags, proposals, state = collect(view, model=model, extra=extra, run=run)
     members = dict.fromkeys(m["session_id"] for m in view.members if m["session_id"])
     return {"orphans": [asdict(digests[p.sid]) for p in proposals],

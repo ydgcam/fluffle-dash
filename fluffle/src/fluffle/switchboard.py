@@ -17,6 +17,7 @@ from textual.widgets.option_list import Option
 from . import client, naming, orphans, spawn, workspace
 from .autoassign import AutoAssign
 from .modes import load as load_modes
+from .worksite import Resolver
 from .common import run_editor, tilde  # noqa: F401 (re-exported)
 from .text import full_text, hidden_count, plain  # noqa: F401 (re-exported)
 
@@ -52,7 +53,7 @@ def session_label(s: dict, branch: str | None, now: float) -> str:
 
 OLDER_FLUFFLED = "fluffled is older than the switchboard; restart it (fluffle --stop, then fluffle)"
 PANE_COLUMNS = 26  # text columns in the unassigned list: #left less its border, the list's chrome and a scrollbar
-BRANCH_TTL = 60.0  # seconds a looked-up branch is shown before git is asked again
+BRANCH_TTL = 5.0  # seconds a session's branch is shown before where it works is resolved again (fluffle.worksite)
 
 
 def pane_label(s: dict, branch: str | None, now: float) -> str:
@@ -169,7 +170,7 @@ class Switchboard(App):
         ("U", "auto_assign", "auto-assign"), ("q", "quit_app", "quit"),
     ]
 
-    def __init__(self, call=client.call, editor=None, branch=naming.git_branch,
+    def __init__(self, call=client.call, editor=None, resolver=None,
                  tmux_run=subprocess.run, env=None, spawner=None, modes=None):
         super().__init__()
         self._spawner = spawner or _default_spawner
@@ -180,8 +181,10 @@ class Switchboard(App):
         self._bigbun: str | None = None  # "running" / "not running" / None
         self._call = call
         self._editor = editor or self._suspended_editor
-        self._branch = branch  # cwd -> git branch or None; blocking, so run in a thread
-        self._branches: dict[str, tuple[str | None, float]] = {}  # cwd -> (branch, when looked up)
+        # (session id, launch cwd, name) -> fluffle.worksite.Worksite: where a session works now. Blocking (it reads
+        # transcripts and .git files), so run in a thread.
+        self._resolver = Resolver(env) if resolver is None else resolver
+        self._branches: dict[str, tuple[str | None, float]] = {}  # session id -> (its worksite's branch, when)
         self._branches_pending: set[str] = set()
         self._clock = time.monotonic
         self.state: dict = {}
@@ -397,29 +400,43 @@ class Switchboard(App):
         loose = orphans.orphan_sessions(view)
         label.update(f"unassigned ({len(loose)})")
         now = time.time()
-        self._rebuild(opts, [Option(Text(pane_label(s, self._branches.get(str(s.get("cwd") or ""), (None,))[0], now)),
+        self._rebuild(opts, [Option(Text(pane_label(s, self._cached_branch(s["sessionId"]), now)),
                                     id=s["sessionId"]) for s in loose])
-        self._want_branches({str(s.get("cwd") or "") for s in loose} - {""})
+        self._want_branches(loose)
         if not loose and opts.screen.focused is opts:
             opts.screen.set_focus(opts.screen.query_one("#held"))
         label.display = opts.display = bool(loose)
 
-    def _want_branches(self, cwds: set[str]) -> None:
-        """Start a lookup for the directories whose branch is unknown or old and not already being asked about."""
-        now = self._clock()
-        stale = {c for c in cwds - self._branches_pending
-                 if c not in self._branches or now - self._branches[c][1] >= BRANCH_TTL}
-        if stale:
-            self._branches_pending |= stale
-            self.run_worker(self._fetch_branches(sorted(stale)))
+    def _cached_branch(self, sid: str) -> str | None:
+        """The branch last resolved for session `sid`, if any. Never blocks: this runs on the UI loop."""
+        return self._branches.get(sid, (None,))[0]
 
-    async def _fetch_branches(self, cwds: list[str]) -> None:
+    def _want_branches(self, sessions: list[dict]) -> None:
+        """Start resolving where the sessions whose branch is unknown or old (BRANCH_TTL) work now, unless already
+        being resolved. Branches are read live from disk, so a branch switch shows within BRANCH_TTL."""
+        now = self._clock()
+        stale = [s for s in sessions if (sid := s.get("sessionId")) and sid not in self._branches_pending
+                 and (sid not in self._branches or now - self._branches[sid][1] >= BRANCH_TTL)]
+        if stale:
+            self._branches_pending |= {s["sessionId"] for s in stale}
+            live = {s.get("sessionId") for s in self.state.get("sessions", [])} - {None}
+            self.run_worker(self._fetch_branches(stale, live))
+
+    async def _fetch_branches(self, sessions: list[dict], live: set[str]) -> None:
+        sids = [s["sessionId"] for s in sessions]
         try:
-            found = await asyncio.gather(*(asyncio.to_thread(self._branch_of, c) for c in cwds))
+            found = await asyncio.gather(*(asyncio.to_thread(self._branch_of, s) for s in sessions))
             now = self._clock()
-            self._branches.update({c: (b, now) for c, b in zip(cwds, found)})
+            self._branches.update({sid: (b, now) for sid, b in zip(sids, found)})
+            for sid in self._branches.keys() - live - set(sids):
+                del self._branches[sid]
+            if keep := getattr(self._resolver, "keep", None):
+                try:
+                    await asyncio.to_thread(keep, live)  # forget the transcripts of sessions that are gone
+                except Exception:
+                    pass  # a cache that keeps a gone session a while longer is harmless
         finally:
-            self._branches_pending.difference_update(cwds)
+            self._branches_pending.difference_update(sids)
         try:
             self._refresh_unassigned()
         except NoMatches:
@@ -566,9 +583,9 @@ class Switchboard(App):
         if not self._fluffles():
             self.notify("no fluffles yet: create one with n", markup=False)
             return
-        branch = await asyncio.to_thread(self._branch_of, str(s.get("cwd") or ""))
+        branch = await asyncio.to_thread(self._branch_of, s)
         if not self._main():
-            return  # another screen opened while git ran
+            return  # another screen opened while the branch was resolved
         rows = [(Text(plain(c["name"], 40)), c["id"]) for c in self._fluffles()]
 
         async def named(fluffle_id, name):
@@ -618,10 +635,8 @@ class Switchboard(App):
                 return None
             return orphans.rescore(view, digests, tags, found)[1]
 
-        def cached_branch(cwd: str) -> str | None:
-            return self._branches.get(cwd, (None,))[0]  # never git: this runs on the UI loop
         self.push_screen(AutoAssign(proposals, view, digests, self._mutate_reply,
-                                    None if orphans.model_disabled() else refine, branch_of=cached_branch,
+                                    None if orphans.model_disabled() else refine, branch_of=self._cached_branch,
                                     down=lambda: self._fluffled_down))
 
     def action_next_fluffle(self) -> None:
@@ -661,8 +676,7 @@ class Switchboard(App):
         if not resumed and not alike:
             self.notify(f"{plain(m['name'], 30)} has no running session to rejoin as", markup=False)
             return
-        found = await asyncio.gather(*(asyncio.to_thread(self._branch_of, str(s.get("cwd") or ""))
-                                       for s in alike))
+        found = await asyncio.gather(*(asyncio.to_thread(self._branch_of, s) for s in alike))
         if not self._main():
             return
         rows = [(Text("cancel"), None)]
@@ -716,9 +730,14 @@ class Switchboard(App):
                 await self._mutate({"op": "new_fluffle", "name": name})
         self.push_screen(AskText("new fluffle name:"), done)
 
-    def _branch_of(self, cwd: str) -> str | None:
+    def _branch_of(self, s: dict) -> str | None:
+        """The live branch of where session row `s` works now (fluffle.worksite), not of the directory it launched
+        in. Blocks: run it in a thread."""
+        sid = str(s.get("sessionId") or "")
+        if not sid:
+            return None
         try:
-            return self._branch(cwd) if cwd else None
+            return self._resolver(sid, str(s.get("cwd") or "") or None, str(s.get("name") or "") or None).branch
         except Exception:
             return None  # a branch is a nicety; never let it block an invite
 
@@ -791,15 +810,12 @@ class Switchboard(App):
         # No pid: a background session that can never call fluffle, so it can never act.
         sessions = [s for s in self.state.get("sessions", [])
                     if s.get("sessionId") not in taken and s.get("pid")]
-        cwds = sorted({str(s.get("cwd") or "") for s in sessions})
-        found = await asyncio.gather(*(asyncio.to_thread(self._branch_of, c) for c in cwds))
-        branch = dict(zip(cwds, found))
+        found = await asyncio.gather(*(asyncio.to_thread(self._branch_of, s) for s in sessions))
         if not self._main():
-            return  # another screen opened while git ran
+            return  # another screen opened while the branches were resolved
         now = time.time()
         rows = []
-        for s in sessions:
-            b = branch.get(str(s.get("cwd") or ""))
+        for s, b in zip(sessions, found):
             rows.append((Text(session_label(s, b, now)), (s, naming.default_name(s, b))))
 
         async def named(s, name):
