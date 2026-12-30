@@ -7,6 +7,8 @@ import os
 import shlex
 from dataclasses import dataclass
 
+from fluffle.state import HELD
+
 from glance import dockerops
 from glance.sources.containers import Container
 from glance.sources.sessions import Session
@@ -153,6 +155,8 @@ def _session_block(session: Session) -> str | None:
         return "background agent"
     if session.kind != "interactive":
         return f"{session.kind} session"
+    if session.state is not None and session.state.kind == HELD:
+        return "session held"
     return None if session.activity == "idle" else f"session {session.activity}"
 
 

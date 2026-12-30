@@ -6,6 +6,7 @@ from glance.sources.containers import Container
 from glance.sources.sessions import Session
 from glance.sources.worktrees import RepoTrees, TreeRow, Worktree
 from glance.sprint_flags import PullRequest, TicketPrs
+from fluffle.state import HELD, WAITING, SessionState
 from glance.ticketclean import (
     WorktreeStatus,
     candidates,
@@ -148,6 +149,23 @@ def test_plan_busy_session_blocks_session_and_worktree():
     assert container_step.blocked is None
     assert "busy" in session_step.blocked
     assert wt_step.blocked
+
+
+def test_plan_held_idle_session_blocks_session_and_worktree():
+    held = dataclasses.replace(session(), state=SessionState(HELD, "(held) start·7 plan", 1.0))
+    [p] = setup(sessions=[held], containers=[container()])
+    container_step, session_step, wt_step = p.steps
+    assert container_step.blocked is None
+    assert session_step.blocked == "session held"
+    assert wt_step.blocked
+
+
+def test_plan_waiting_idle_session_still_eligible():
+    waiting = dataclasses.replace(session(), state=SessionState(WAITING, "(waiting)", 1.0))
+    [p] = setup(sessions=[waiting])
+    [session_step, wt_step] = p.steps
+    assert session_step.blocked is None
+    assert wt_step.blocked is None
 
 
 def test_plan_session_launched_elsewhere_but_working_in_the_worktree_blocks_it():
