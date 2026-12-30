@@ -420,10 +420,11 @@ BREADCRUMB_RE = re.compile(
     r"(?:(?P<held>held) · (?P<need>\S.*?)|(?P<done>done)|(?P<step>\d[\w.]*) (?P<label>\S.*?))[ \t]*$", re.M)
 _FENCE_RE = re.compile(r"^\s*(`{3,})([^`]*)$")
 
-# User-role text that doesn't start a turn. Unlike _NOISE_PREFIXES, wakes, task notifications and slash commands do:
-# the session works on them.
+# User-role text that doesn't start a turn. Unlike _NOISE_PREFIXES, wakes, task notifications and skill or prompt
+# commands (`<command-message>` first) do: the session works on them. A local command such as /mcp (`<command-name>`
+# first) runs in the CLI and leaves the session where it was.
 _NOT_A_TURN_PREFIXES = ("<system-reminder", "Caveat:", "Base directory for this skill:", "<bash-", "<local-command-",
-                        "[Request interrupted")
+                        "<command-name>", "[Request interrupted")
 
 
 class Breadcrumb(NamedTuple):
