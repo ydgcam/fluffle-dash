@@ -21,6 +21,7 @@ from textual.containers import Container
 from textual.widgets import Static
 
 from fluffle import client as fluffle_client
+from fluffle.state import HELD
 
 from glance import containerpeek, debuglog, dockerops, gitops, keybar, launch, needs, render, sessionops, stacks
 from glance import transitions
@@ -1727,7 +1728,8 @@ class GlanceApp(App):
             return None if rc == 0 else f"exit {rc}"
         if step.kind == "session":
             session = step.ref
-            if session.kind != "interactive" or session.activity != "idle":
+            held = session.state is not None and session.state.kind == HELD
+            if session.kind != "interactive" or session.activity != "idle" or held:
                 return "not an idle interactive session"  # ticketclean never plans one; never stop anything else
             if self.sources.sessionops is None:
                 return "session actions unavailable"
