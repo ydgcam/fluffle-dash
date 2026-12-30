@@ -169,6 +169,7 @@ def test_step_label(crumb, want):
     ("Let me know.\n\nAll done.", False),
     ("Want me to push.\n\n▸ tk start-ticket · held · approve?\n", True),
     ("Done.\n▸ tk start-ticket · held · which branch?", False),
+    ("Done.\n**▸ tk start-ticket · held · which branch?**", False),
     ("````\n```\nwhy?\n```\n````\nDone.", False),
     ("Done.\n```\nshould i", False),
     ("The should-issue count is zero.", False),

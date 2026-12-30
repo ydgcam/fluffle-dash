@@ -410,6 +410,28 @@ def test_breadcrumb_not_at_line_start_ignored():
     assert compat.breadcrumbs("  ▸ tk start-ticket · 7 plan") == []
 
 
+@pytest.mark.parametrize("line", ["`▸ tk start-ticket · 7 plan`", "**▸ tk start-ticket · 7 plan**  "])
+def test_breadcrumb_wrapped_in_one_pair_of_backticks_or_bold_counts(line):
+    assert compat.breadcrumbs(line) == [compat.Breadcrumb("start-ticket", "7", "plan", False, False)]
+
+
+def test_wrapped_hold_counts():
+    got = compat.breadcrumbs("Approve it?\n**▸ tk start-ticket · held · approve the plan**")
+    assert got == [compat.Breadcrumb("start-ticket", "", "approve the plan", True, False)]
+
+
+@pytest.mark.parametrize("text", [
+    "`▸ tk start-ticket · 7 plan",  # unbalanced
+    "`▸ tk start-ticket · 7 plan**",
+    "``▸ tk start-ticket · 7 plan``",
+    "`▸ tk start-ticket · 7 plan` and `more`",
+    "see **▸ tk start-ticket · 7 plan** here",
+    "```\n`▸ tk start-ticket · 7 plan`\n```",
+])
+def test_breadcrumb_wrapping_only_around_the_whole_line(text):
+    assert compat.breadcrumbs(text) == []
+
+
 def test_breadcrumb_re_matches_lines_within_a_text():
     assert compat.BREADCRUMB_RE.search("hi\n▸ tk start-ticket · 7 plan\nbye")["label"] == "plan"
 
