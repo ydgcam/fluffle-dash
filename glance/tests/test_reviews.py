@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from glance.bitbucket_api import BitbucketClient, BitbucketError
+from glance.bitbucket_api import API_BASE, BitbucketClient, BitbucketError
 from glance.config import ReviewsConfig
 from glance.sources.reviews import (
     ACTIVE,
@@ -1493,3 +1493,68 @@ async def test_activity_429_backs_off_whole_poll():
         await src.fetch()
     assert ei.value.retry_after == 60
     assert not any(p.startswith(REPO_B) for _, p in fake.requests)
+
+
+MINE_40 = {
+    "id": 40, "title": "mine", "updated_on": AT, "author": {"uuid": ME},
+    "destination": {"repository": {"full_name": "example-workspace/repo-a"}},
+}
+
+
+def with_mine(fake=None):
+    fake = fake or FakeBitbucket()
+    fake.data["mine"] = [dict(MINE_40)]
+    return fake
+
+
+@pytest.mark.parametrize("number", [1, 40])  # a reviewed PR and an authored one
+async def test_failed_tasks_call_gives_unknown_events(number):
+    fake = with_mine()
+    fake.data["activity"] = {f"repo-a/{number}": [comment(OTHER)]}
+    fake.status[REPO_A + f"pullrequests/{number}/tasks"] = 500
+    src, _ = make(fake)
+    assert item_of(await src.fetch(), "repo-a", number).events is None
+    fake.status.clear()
+    assert item_of(await src.fetch(), "repo-a", number).events == (PrEvent(COMMENT, WHEN),)
+
+
+@pytest.mark.parametrize("number", [1, 40])
+async def test_cut_short_tasks_list_gives_unknown_events(number):
+    fake = with_mine()
+    path = REPO_A + f"pullrequests/{number}/tasks"
+
+    def handler(req):
+        if req.url.path == path:
+            nxt = f"{API_BASE}/{path.removeprefix('/2.0/')}?page=2"
+            return httpx.Response(200, json={"values": [{**task(UNRESOLVED, OTHER), "created_on": AT}], "next": nxt})
+        return fake(req)
+
+    client = BitbucketClient(CFG, token=lambda: "tok", transport=httpx.MockTransport(handler))
+    view = await ReviewsSource(client, CFG).fetch()
+    assert item_of(view, "repo-a", number).events is None
+
+
+@pytest.mark.parametrize("values", [["odd", 3], [{"something_else": {}}], [{"comment": "odd"}, {}]])
+async def test_unrecognisable_activity_gives_none_and_retries(values):
+    fake = FakeBitbucket()
+    fake.data["activity"] = {"repo-a/1": values}
+    src, _ = make(fake)
+    assert item_of(await src.fetch(), "repo-a", 1).events is None
+    fake.data["activity"] = {"repo-a/1": []}
+    assert item_of(await src.fetch(), "repo-a", 1).events == ()
+
+
+async def test_bad_entries_among_good_ones_are_skipped():
+    fake = FakeBitbucket()
+    fake.data["activity"] = {"repo-a/1": ["odd", {"something_else": {}}, comment(OTHER)]}
+    src, _ = make(fake)
+    assert item_of(await src.fetch(), "repo-a", 1).events == (PrEvent(COMMENT, WHEN),)
+
+
+async def test_activity_failure_on_an_authored_pr_gives_none():
+    fake = with_mine()
+    fake.status[REPO_A + "pullrequests/40/activity"] = 500
+    src, _ = make(fake)
+    view = await src.fetch()
+    assert item_of(view, "repo-a", 40).events is None
+    assert view.repo_errors == {}

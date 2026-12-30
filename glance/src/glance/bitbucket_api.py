@@ -61,6 +61,9 @@ MY_PR_FIELDS = ",".join([
 # created_on for other people's new tasks.
 TASK_FIELDS = "values.state,values.pending,values.creator.uuid,values.created_on,next"
 
+# The kinds of activity entry that are read.
+ACTIVITY_KEYS = ("comment", "approval", "changes_requested", "update")
+
 # The comment popup (pr_thread): every comment and task of one PR, with enough to thread and label them.
 THREAD_COMMENT_FIELDS = (
     "values.id,values.parent.id,values.content.raw,values.user.display_name,values.created_on,values.deleted,"
@@ -426,13 +429,17 @@ class BitbucketClient:
     async def pr_activity(self, repo: str, pr_id: int) -> list[dict]:
         """The PR's newest activity entries (comments, approvals, change requests, updates), newest first.
 
-        The first page only: older entries are not needed to tell what is new.
+        The first page only: older entries are not needed to tell what is new. A non-empty list with no entry of a
+        known kind raises, so that a changed response shape never reads as "no activity".
         """
         data = await self._get(API_BASE + self._pr_path(repo, pr_id) + "/activity", {"pagelen": 50})
         values = data.get("values") if isinstance(data, dict) else None
         if not isinstance(values, list):
             raise BitbucketError(UNEXPECTED)
-        return [v for v in values if isinstance(v, dict)]
+        entries = [v for v in values if isinstance(v, dict)]
+        if values and not any(isinstance(e.get(k), dict) for e in entries for k in ACTIVITY_KEYS):
+            raise BitbucketError(UNEXPECTED)
+        return entries
 
     async def _all(self, path: str, params: dict) -> list[dict]:
         """Every item of a listing; one still paged after MAX_PAGES raises, since a checked list must be whole."""

@@ -89,7 +89,8 @@ class ReviewItem:
     open_tasks: int | None = 0
     # DRAFT_REVIEW rows: how many of the operator's own pending (unsubmitted) tasks are on the PR.
     my_pending: int = 0
-    # Other people's recent activity and tasks on the PR; None when unknown: the activity call failed.
+    # Other people's recent activity and tasks on the PR; None when unknown: the activity call failed or was
+    # unreadable, or the tasks list failed or was cut short.
     events: tuple[PrEvent, ...] | None = ()
 
 
@@ -428,10 +429,13 @@ class ReviewsSource:
             self._tasks[(repo, pr_id)] = (updated, self._clock(), tasks)
         return tasks, None
 
-    async def _events_for(self, repo: str, pr: dict, pr_id: int, tasks: list[dict],
+    async def _events_for(self, repo: str, pr: dict, pr_id: int, tasks: list[dict] | None,
                           me: str) -> tuple[PrEvent, ...] | None:
         """Other people's events on the PR, the activity fetched only when updated_on differs from the cached one;
-        None if a non-pause error hit the activity call."""
+        None if a non-pause error hit the activity call, or if tasks is None (failed or cut short): events built
+        without them could hide news."""
+        if tasks is None:
+            return None
         updated = pr.get("updated_on")
         cached = self._activity.get((repo, pr_id))
         if cached is not None and cached[0] == updated:
@@ -505,7 +509,7 @@ class ReviewsSource:
                 reviewers=reviewers_of(pr, seen_tasks, complete=tasks is not None and partial is None, me=me),
                 open_tasks=open_tasks(tasks),
                 my_pending=pending or 0,
-                events=await self._events_for(repo, pr, pr_id, seen_tasks, me),
+                events=await self._events_for(repo, pr, pr_id, tasks, me),
             ))
         self._mine_keys = seen
         return items, seen
@@ -564,7 +568,7 @@ class ReviewsSource:
                     reviewers=reviewers_of(pr, seen_tasks, complete=tasks is not None, me=me),
                     open_tasks=open_tasks(tasks),
                     my_pending=pending or 0,
-                    events=await self._events_for(repo, pr, pr_id, seen_tasks, me),
+                    events=await self._events_for(repo, pr, pr_id, tasks, me),
                 ))
         if outages and len(outages) == len(self._cfg.repos):
             # Every repo hit a 5xx or a network error: one error, so the Poller backs off and keeps the last data.
