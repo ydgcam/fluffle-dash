@@ -1,12 +1,54 @@
 #!/usr/bin/env bash
-# Fast path for fluffle hooks (events: stop, drain). Sessions outside a fluffle exit
-# here without ever starting Python.
+# Fast path for fluffle hooks (events: stop, drain, notify, end). Every session's permission
+# prompts are recorded here as "held"; after that, sessions outside a fluffle exit without
+# ever starting Python, and notify and end go no further.
 # Everything runs inside main, called from the last line: bash parses the whole file
 # before running any of it, so rewriting this file while it runs (an editor saving, a
 # sync) can't make bash execute fragments of the new text.
 main() {
 event="${1:-}"
-case "$event" in stop | drain) ;; *) exit 0 ;; esac
+case "$event" in stop | drain | notify | end) ;; *) exit 0 ;; esac
+
+# The held record: one file per session waiting on a permission prompt, line 1 the epoch
+# seconds, line 2 the message (read by fluffle.compat.read_held). notify writes it; the
+# other events mean the prompt is over, so they remove it.
+held="${FLUFFLE_HELD_DIR:-$HOME/.local/state/fluffle/held}"
+payload="" have_payload=""
+# Sets sid from the payload; fails without jq or for an id that isn't safe as a file name.
+read_sid() {
+    payload="$(cat)" have_payload=1
+    command -v jq > /dev/null 2>&1 || return 1
+    sid="$(printf '%s' "$payload" | jq -r '.session_id // empty' 2> /dev/null)"
+    case "$sid" in "" | *[!A-Za-z0-9-]*) return 1 ;; esac
+}
+record_held() {
+    local prompt tmp
+    read_sid || return 0
+    # "+message" for a permission prompt, nothing otherwise
+    prompt="$(printf '%s' "$payload" | jq -r '
+        (.message // "" | tostring) as $message
+        | if (if .notification_type == null then $message | ascii_downcase | contains("permission")
+              else .notification_type == "permission_prompt" or .notification_type == "elicitation_dialog" end)
+          then "+" + ($message | split("\r") | join(" ") | split("\n") | join(" "))
+          else empty end' 2> /dev/null)"
+    [ -n "$prompt" ] || return 0
+    (umask 077 && mkdir -p "$held") 2> /dev/null || return 0
+    tmp="$(mktemp "$held/.tmp.XXXXXX" 2> /dev/null)" || return 0
+    { date +%s && printf '%s\n' "${prompt#+}"; } > "$tmp" && mv -f "$tmp" "$held/$sid" 2> /dev/null ||
+        rm -f "$tmp"
+}
+clear_held() {
+    # a glob test first: with nothing held, no payload is read and jq never runs
+    set -- "$held"/*
+    [ -e "$1" ] || return 0
+    read_sid || return 0
+    rm -f "$held/$sid" 2> /dev/null
+}
+case "$event" in
+    notify) record_held; exit 0 ;;
+    end) clear_held; exit 0 ;;
+    *) clear_held ;;
+esac
 
 # On when FLUFFLE_ENABLED_FILE exists, if set; otherwise when ~/.config/fluffle/enabled
 # exists (mirrors fluffle.paths.enabled).
@@ -22,7 +64,7 @@ fluffle_enabled || exit 0
 rt="${FLUFFLE_RUNTIME_DIR:-$HOME/.local/state/fluffle/run}"  # mirrors fluffle.paths
 [ -e "$rt/fluffled.sock" ] || exit 0
 
-payload="$(cat)"
+[ -n "$have_payload" ] || payload="$(cat)"
 command -v jq > /dev/null 2>&1 || exit 0
 sid="$(printf '%s' "$payload" | jq -r '.session_id // empty' 2> /dev/null)"
 [ -n "$sid" ] || exit 0

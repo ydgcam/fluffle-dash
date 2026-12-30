@@ -14,6 +14,8 @@ change in any release:
   breadcrumbs in the assistant's text) comes from the `user`/`assistant` lines and their `timestamp` (read_tail).
 - The hook contract: the stdin payload's `session_id` and `hook_event_name`, `hookSpecificOutput.additionalContext`
   on stdout, and exit code 2 with stderr for a Stop hook that wakes the session (fluffle.hook).
+  bin/fluffle-hook also reads a Notification payload's `notification_type` (`permission_prompt` or
+  `elicitation_dialog`; without that field, a `message` mentioning permission) to record a session as held (read_held).
 - The orphan tagger's CLI flags (fluffle.orphans.tagger_argv): `claude -p --tools "" --strict-mcp-config
   --setting-sources "" --no-session-persistence` takes its prompt on stdin, runs with no tools and saves no
   transcript, and `--output-format json` prints one object with the text in `result` (print_result_text).
@@ -580,6 +582,30 @@ def hook_context_output(payload, text: str, default_event: str = "PostToolUse") 
     return json.dumps({"hookSpecificOutput": {
         "hookEventName": event if isinstance(event, str) else default_event,
         "additionalContext": text}})
+
+
+# --- held records ---------------------------------------------------------------------------------------------------
+
+_HELD_SID_RE = re.compile(r"[A-Za-z0-9-]+")
+
+
+def held_dir(env=None) -> Path:
+    """Where bin/fluffle-hook records sessions held on a permission prompt: $FLUFFLE_HELD_DIR, else
+    ~/.local/state/fluffle/held. Not created here."""
+    env = os.environ if env is None else env
+    return Path(env.get("FLUFFLE_HELD_DIR") or Path.home() / ".local" / "state" / "fluffle" / "held")
+
+
+def read_held(sid: str, env=None) -> float | None:
+    """When session `sid` was last held on a permission prompt (epoch seconds), or None when it has no readable record
+    (or `sid` isn't a plain id)."""
+    if not _HELD_SID_RE.fullmatch(sid):
+        return None
+    try:
+        with open(held_dir(env) / sid, "rb") as f:
+            return float(f.readline())
+    except (OSError, ValueError):
+        return None
 
 
 # --- version --------------------------------------------------------------------------------------------------------

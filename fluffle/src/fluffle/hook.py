@@ -1,8 +1,12 @@
 """Claude Code hook side of fluffle: long-poll for messages (Stop) or drain them (PostToolUse/UserPromptSubmit).
 
-Inside tmux it also keeps the session's window option @claude_state current: "waiting" on Stop and Notification (a
-permission or idle prompt), "working" on PostToolUse and UserPromptSubmit, cleared on SessionEnd. glance's "needs
-you" badge reads it. claude-env's claude-tmux sets the same option with the same values, so both can run.
+Inside tmux it also keeps the session's window option @claude_state current: "waiting" on Stop, "working" on
+PostToolUse and UserPromptSubmit. glance's "needs you" badge reads it. claude-env's claude-tmux sets the same option
+with the same values, so both can run.
+
+Notification and SessionEnd stop in bin/fluffle-hook and don't reach this module. There, for every session,
+Notification records a permission prompt in the held dir (compat.held_dir), and SessionEnd, Stop, PostToolUse and
+UserPromptSubmit remove that record.
 """
 import json
 import os

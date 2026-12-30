@@ -584,3 +584,36 @@ def test_tail_compaction_entries_do_not_start_a_turn(tmp_path, flag):
     ))
     assert tail.turn_start == _epoch(0)
     assert tail.step.step == "8"
+
+
+# --- held records (written by bin/fluffle-hook) -------------------------------------------------------------------
+
+
+def test_held_dir_default_and_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert compat.held_dir({}) == tmp_path / ".local" / "state" / "fluffle" / "held"
+    assert compat.held_dir({"FLUFFLE_HELD_DIR": str(tmp_path / "h")}) == tmp_path / "h"
+    assert not (tmp_path / "h").exists()
+
+
+def test_read_held(tmp_path):
+    env = {"FLUFFLE_HELD_DIR": str(tmp_path / "held")}
+    (tmp_path / "held").mkdir()
+    (tmp_path / "held" / "s-1").write_text("1765400000\nClaude needs your permission\n")
+    assert compat.read_held("s-1", env) == 1765400000.0
+    assert compat.read_held("s-2", env) is None
+
+
+@pytest.mark.parametrize("content", [b"soon\nmsg\n", b"", b"\xff\xfe\n"])
+def test_read_held_unreadable_first_line(tmp_path, content):
+    (tmp_path / "s-1").write_bytes(content)
+    assert compat.read_held("s-1", {"FLUFFLE_HELD_DIR": str(tmp_path)}) is None
+
+
+@pytest.mark.parametrize("sid", ["a/b", "../s-1", "s-1\n", ""])
+def test_read_held_rejects_other_ids(tmp_path, sid):
+    held = tmp_path / "held"
+    (held / "a").mkdir(parents=True)
+    for path in (held / "a" / "b", tmp_path / "s-1", held / "s-1\n"):
+        path.write_text("1\n")
+    assert compat.read_held(sid, {"FLUFFLE_HELD_DIR": str(held)}) is None
