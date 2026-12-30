@@ -25,7 +25,7 @@ While a flow runs, its skill prints one-line breadcrumbs, so you can see where i
 ▸ tk start-ticket · done
 ```
 
-Every reply in a flow starts with the current step. A `held` line comes last when the skill stops for your answer, and `done` ends the flow. [glance](../glance/README.md#session-states) reads them to show each session's step; nothing else depends on them. `wt-serve` prints none.
+Every reply in a flow starts with the current step. A `held` line comes last when the skill stops for your answer, and `done` ends the flow. [glance](../glance/README.md#session-states) reads them to show each session's step, and [fluffle's Stop hook](../fluffle/README.md#session-state) reads `held` lines to mark the tmux window held at a checkpoint. `wt-serve` prints none.
 
 ## Install
 

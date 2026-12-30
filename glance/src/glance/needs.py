@@ -1,8 +1,8 @@
 """What needs the operator, for the key bar's "needs you" badge: Claude sessions held on the operator, fluffle
 requests held for approval, and other people's news on the PRs the operator wrote or reviews.
 
-- Sessions: a session whose derived state (fluffle.state) is held: a permission prompt, a question or plan approval,
-  or a flow step that says it's held. Busy, waiting and idle sessions don't count.
+- Sessions: a session whose derived state (fluffle.state) is held: a permission or other input prompt, a question or
+  plan approval, or a flow step that says it's held. Busy, waiting and idle sessions don't count.
 - Fluffle: the `held` count in fluffled's roster reply; None (unknown) from a fluffled too old to send it.
 - PRs: other people's events on a PR newer than its mark in the seen file count: changes requested, approvals,
   comments and tasks, and on a PR the operator reviews also its updates. A PR is marked when first listed (so nothing

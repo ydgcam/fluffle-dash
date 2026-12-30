@@ -34,7 +34,7 @@ This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trus
 
    It shows what it will change, asks, then does three things, skipping any that are already done:
 
-   - creates the on switch, `~/.config/fluffle/enabled` (fluffle stays inert without it);
+   - creates the on switch, `~/.config/fluffle/enabled` (it gates messaging only: [session state tracking](#session-state) runs whenever the hooks are installed);
    - adds the hooks to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), with the full path to `fluffle-hook`. They deliver messages (on Stop the session waits for mail, and after each tool call or prompt it collects anything waiting) and track what each session is doing (below). Rerun `fluffle setup` after upgrading: it adds only the hooks that are missing. Your other settings and hooks are kept, the old file is backed up next to it, and a settings file that doesn't parse is never touched;
    - registers the MCP server, which gives sessions `fluffle_info` and `fluffle_send`, with `claude mcp add --scope user`.
 
@@ -80,7 +80,7 @@ This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trus
 
 The hooks track every Claude Code session, fluffle member or not.
 
-**Held record.** An input-needing notification (a permission prompt, an MCP elicitation dialog, an agent asking for input) writes `~/.local/state/fluffle/held/<session id>`. The next tool result or prompt, Stop and SessionEnd remove it. glance shows the session as held while the record is newer than a tool call that has no result yet. An idle reminder doesn't count.
+**Held record.** An input-needing notification (a permission prompt, an MCP elicitation dialog, an agent asking for input) writes `~/.local/state/fluffle/held/<session id>`. The next tool result or prompt, Stop and SessionEnd remove it. glance shows the session as held while the record is newer than a tool call that has no result yet. An idle reminder doesn't count. Approving a prompt fires no hook, so the record stays until the approved tool call finishes.
 
 **tmux mark.** Inside tmux the session's window option `@claude_state` holds its state, for a status bar or tab colour to read. It is unset when the session is idle.
 
@@ -91,6 +91,8 @@ The hooks track every Claude Code session, fluffle member or not.
 | `Notification` (input-needing) | `held` |
 | `Stop` | `held` (a tk checkpoint, or a pending question or plan approval), `waiting` (the closing text reads like a question), else unset |
 | `SessionEnd` | unset |
+
+A `held` mark from a prompt stays after you approve it until the tool call finishes. After a denied or interrupted prompt, the record and mark can stay until the next tool result, prompt or Stop.
 
 Only Stop needs Python, to read the closing text. A session killed without SessionEnd keeps its last mark until the window closes.
 
