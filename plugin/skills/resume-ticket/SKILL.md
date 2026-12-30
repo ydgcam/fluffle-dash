@@ -17,7 +17,7 @@ Invoked as `/resume-ticket <TICKET>` (e.g. `/resume-ticket ABC-493`,
 doing anything else. Preserve the exact casing and prefix the user
 typed — it drives the branch lookup and any spec-file naming.
 
-Before asking for a missing ticket, print `▸ tk resume-ticket · held · give me the ticket ID`.
+End the message that asks with `▸ tk resume-ticket · held · give me the ticket ID` (its last line, after the question).
 
 Platform calls are named as **operations**; their contract is
 `${CLAUDE_PLUGIN_ROOT}/ticket-kit/operations.md` and the adapters say how to
@@ -65,7 +65,8 @@ Same as `/start-ticket` Step 0:
 ```
 
 `PROFILE` → announce it; `AMBIGUOUS`/`NONE` → list profiles and ask.
-Before asking, print `▸ tk resume-ticket · held · say which profile applies`.
+End the message that asks with `▸ tk resume-ticket · held · say which profile applies` (its last line, after
+the question).
 Load the fields (`tracker`, `pr_host`, `me`, `base_branch`,
 `branch_pattern`, `spec_location`, `status_resume`, `status_review`,
 `repo_roots`), the notes (`"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" notes <name>`), and the
@@ -100,7 +101,7 @@ Two cases to double-check with the user before proceeding:
    user may be reopening it deliberately, or may have grabbed the wrong
    ID. Show what you found and ask.
 
-Before asking about either, print `▸ tk resume-ticket · held · confirm the ticket ID`.
+End the message that asks with `▸ tk resume-ticket · held · confirm the ticket ID` (its last line, after the question).
 
 ### Claim the ticket — assign to me, move to the resume status
 
@@ -120,7 +121,7 @@ repo work.
 Confirm both in one line. If either call fails, surface the error and
 ask whether to continue without it.
 
-Before each of these questions, print its held line:
+End the message that asks each of these questions with its held line (its last line, after the question):
 
 - reassigning: `▸ tk resume-ticket · held · say whether to reassign the ticket`
 - moving a ticket that is past the resume status: `▸ tk resume-ticket · held · say whether to move the ticket`
@@ -140,7 +141,8 @@ Same as `/start-ticket` Step 2: stay put if already in the ticket's
 repo; for a tracker that names the repo (GitHub), find its clone under
 `repo_roots`; otherwise follow the profile notes' repo hints, verifying
 the directory exists; ask if unclear.
-Before asking, print `▸ tk resume-ticket · held · say which repo to work in`.
+End the message that asks with `▸ tk resume-ticket · held · say which repo to work in` (its last line, after
+the question).
 
 `cd` into the repo. If you landed in one of its worktrees, that's
 fine: Steps 3–4 work from the main checkout either way
@@ -193,7 +195,8 @@ Ask which one to resume. Don't guess — multiple branches usually
 means an abandoned attempt plus a live one, or a WIP plus a review
 branch, and the user knows which is which.
 
-Before asking, print `▸ tk resume-ticket · held · pick which branch to resume`.
+End the message that asks with `▸ tk resume-ticket · held · pick which branch to resume` (its last line, after
+the question).
 
 ### No matches — ask, don't fall through silently
 
@@ -213,7 +216,8 @@ Either way, **prompt the user**. Silently branching from the base here
 would erase the "resume" intent entirely and quietly start a parallel
 attempt.
 
-Before prompting, print `▸ tk resume-ticket · held · name the branch or say to start fresh`. If they choose the start-ticket
+End the message that asks with `▸ tk resume-ticket · held · name the branch or say to start fresh` (its last
+line, after the question). If they choose the start-ticket
 flow, follow start-ticket's breadcrumb rules from there.
 
 ---
@@ -246,7 +250,7 @@ Announce the choice in one line with the reason and the path. Never
 stash, commit, reset or switch branches in a busy main checkout to make
 room. If the user asks for one of those moves anyway, show the real
 diff first and confirm a reset once more.
-Before asking for that confirmation, print `▸ tk resume-ticket · held · confirm the reset`.
+End the message that asks with `▸ tk resume-ticket · held · confirm the reset` (its last line, after the question).
 
 Then, in the workspace: if the branch has an upstream and the tree is
 clean, `git -C <workspace> pull --ff-only` to sync. Announce it first,
@@ -255,8 +259,10 @@ uncommitted changes, don't pull: report how far behind the upstream it
 is (`git -C <workspace> rev-list --count HEAD..@{u}`) and let the user
 decide. If the pull fails (diverged, no upstream configured), stop and
 ask; don't force it.
-If you stop for the user's decision, print `▸ tk resume-ticket · held · say whether to pull` when the tree has uncommitted
-changes, or `▸ tk resume-ticket · held · resolve the failed pull` when the pull failed.
+If you stop for the user's decision, end that message with `▸ tk resume-ticket · held · say whether to pull`
+when the tree
+has uncommitted changes, or `▸ tk resume-ticket · held · resolve the failed pull` when the pull failed (its last line,
+after the question).
 
 Confirm with `git -C <workspace> rev-parse --abbrev-ref HEAD`. If the
 workspace is a worktree, also check `"${CLAUDE_PLUGIN_ROOT}/bin/wt-serve" ls` for a container
@@ -312,7 +318,8 @@ work splits into 2+ real lookups).
 - **If a PR is open and `status_review` is set but the ticket isn't
   there yet**, `set_status` to `status_review` — unless that would move
   the ticket backward, in which case ask. Say so in one line.
-  Before asking, print `▸ tk resume-ticket · held · say whether to move the ticket`.
+  End the message that asks with `▸ tk resume-ticket · held · say whether to move the ticket` (its last line,
+  after the question).
 
 **From the repo:**
 
@@ -374,8 +381,6 @@ Then write the summary in chat — not to a file. Structure it as:
   asking for something that isn't in the diff, tests that are
   currently red.
 
-Before stopping at this checkpoint, print `▸ tk resume-ticket · held · pick where to jump in`.
-
 **Checkpoint:** show the summary and ask the user where to jump in.
 Offer the natural re-entry points explicitly, mapped to
 `/start-ticket` phases:
@@ -396,6 +401,8 @@ Offer the natural re-entry points explicitly, mapped to
 Wait for the answer. Do not pick a re-entry point on your own read of
 the summary; the user has context you don't, and picking wrong wastes
 their time in exactly the way this skill is meant to prevent.
+
+End the message that asks with `▸ tk resume-ticket · held · pick where to jump in` (its last line, after the question).
 
 ---
 
@@ -464,7 +471,7 @@ When the flow ends in a worktree, say the worktree and its container
 (if served) are still up, and give the commands to remove them
 (section 6 of `workspace.md`). Don't remove them yourself.
 
-The flow is then finished: print `▸ tk start-ticket · done`.
+When the re-entered flow ends, print `▸ tk start-ticket · done`.
 
 ---
 
