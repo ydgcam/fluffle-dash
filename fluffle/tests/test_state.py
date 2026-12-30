@@ -141,6 +141,8 @@ def test_step_label(crumb, want):
     ("Done.\n```\nshould i", False),
     ("The should-issue count is zero.", False),
     ("", False),
+    ("Can you check https://x.test/pr/1?", True), ("Is this the one: <https://x.test/a>?", True),
+    ('Did you open "https://x.test/a"? It failed.', True), ("Merged https://x.test/?q=1.", False),
 ])
 def test_looks_like_question(text, want):
     assert looks_like_question(text) is want

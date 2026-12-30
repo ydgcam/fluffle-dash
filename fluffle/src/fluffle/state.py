@@ -14,7 +14,8 @@ SHORT = {"start-ticket": "start", "resume-ticket": "resume", "create-ticket": "c
 _ASKING_TOOLS = {"AskUserQuestion": "question", "ExitPlanMode": "plan approval"}
 
 _CODE_SPAN_RE = re.compile(r"(`+)[^\n]*?\1")
-_URL_RE = re.compile(r"https?://\S+")
+# Punctuation closing a link stays in the text: a `?` after a URL still asks.
+_URL_RE = re.compile(r"""https?://\S+?(?=[?.!,:;)\]}>*"']*(?:\s|$))""")
 _ASKING_RE = re.compile(
     r"\b(?:let me know|want me to|should i|shall i|say the word|ready when you are|your call|sounds? good)\b", re.I)
 
