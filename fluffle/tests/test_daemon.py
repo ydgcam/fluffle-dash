@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fluffle import daemon, paths
+from fluffle import compat, daemon, paths
 from fluffle_harness import Harness, row
 from fluffle.store import Store
 from fluffle.framing import frame_notice
@@ -503,6 +503,17 @@ def test_wake_text_is_fixed_apart_from_the_count():
     assert "1 new fluffle message " in daemon.wake_text(1)
     assert "3 new fluffle messages " in daemon.wake_text(3)
     assert daemon.wake_text(2).replace("2", "N") == daemon.wake_text(5).replace("5", "N")
+
+
+def test_wake_text_does_not_promise_delivery_at_turn_end():
+    # Claude Code runs UserPromptSubmit hooks for the wake turn, so the drain hook usually shows the mail in that same
+    # turn. A wake that said "delivered when this turn ends: end the turn" made sessions end the turn with the mail
+    # (often a starter prompt) already shown, and sit idle.
+    for n in (1, 3):
+        text = daemon.wake_text(n)
+        assert "when this turn ends" not in text
+        assert "act on it now" in text and "end the turn" in text
+        assert compat.is_wake(text)
 
 
 async def test_wake_carries_no_peer_text_even_behind_a_long_message(h, monkeypatch):

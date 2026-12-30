@@ -18,6 +18,10 @@ DRAIN_BUDGET = 1  # seconds; a hung fluffled costs a member at most this per too
 STATE_OPTION = "@claude_state"
 TMUX_TIMEOUT = 2
 EVENTS = ("stop", "drain", "notify", "end")
+# Put before mail drained in a turn that a courier wake started: the wake line says to end the turn when the mail is
+# not shown, and a session must not take that as the order while the mail is right here.
+WAKE_DELIVERED = ("[fluffle] This is the mail the fluffle wake line in this turn refers to, delivered now. Act on it "
+                  "in this turn; ending the turn brings nothing more.")
 
 
 class _Budget(Exception):
@@ -80,6 +84,8 @@ def _drain(payload: dict) -> int:
         signal.alarm(0)
     text = resp.get("text")
     if text:
+        if compat.is_wake(payload.get("prompt")):
+            text = f"{WAKE_DELIVERED}\n\n{text}"
         print(compat.hook_context_output(payload, text))
     return 0
 
