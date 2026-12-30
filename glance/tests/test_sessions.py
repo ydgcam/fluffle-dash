@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from fluffle import client
+from fluffle import client, compat, state
 from fluffle.worksite import NOWHERE, Worksite
 from glance.run import Completed
 from glance.snapshot import SourceError
@@ -14,6 +14,13 @@ from glance.sources.sessions import (
     parse_agents,
     parse_roster,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_real_claude_state(tmp_path, monkeypatch):
+    """The default transcript and held-record reads must not see the real ~/.claude or ~/.local/state/fluffle."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("FLUFFLE_HELD_DIR", str(tmp_path / "held"))
 
 
 def _sess(sid):
@@ -157,6 +164,70 @@ async def test_one_session_that_fails_to_resolve_does_not_break_the_others():
 
 def test_a_session_has_no_worksite_until_one_is_resolved():
     assert _sess("s1").worksite is None
+
+
+def _pending_bash(at):
+    return compat.EMPTY_TAIL._replace(turn_start=at - 5, pending=compat.PendingTool("Bash", "sleep 60", at))
+
+
+async def _fetch_states(rows, tail_of, held_of=lambda sid: None):
+    view = await fetch_sessions(_runner(rows), lambda: {"fluffles": [], "members": []},
+                                resolver=lambda sid, launch_cwd, name: NOWHERE, tail_of=tail_of, held_of=held_of)
+    return [r.session.state for r in view.rows]
+
+
+async def test_fetch_attaches_state_to_interactive_sessions():
+    rows = [*ROWS, {"sessionId": "s2", "kind": "interactive", "status": "idle"}]
+    tails = {"s1": _pending_bash(1000.0)}
+    busy, idle = await _fetch_states(rows, tails.get)
+    assert busy == state.SessionState(state.SHELL, "shell sleep 60", 995.0)
+    assert idle.kind == state.IDLE
+
+
+async def test_fetch_leaves_background_state_none():
+    asked = []
+
+    def read(sid):
+        asked.append(sid)
+
+    rows = [{"sessionId": "b1", "kind": "background", "state": "running"}]
+    assert await _fetch_states(rows, read, read) == [None]
+    assert asked == []
+
+
+async def test_fetch_passes_held_record_through():
+    (got,) = await _fetch_states(ROWS, lambda sid: _pending_bash(1000.0), lambda sid: 1010.0)
+    assert got.kind == state.HELD and got.since == 1010.0
+
+
+async def test_one_session_whose_state_fails_to_read_does_not_break_the_others():
+    rows = [*ROWS, {"sessionId": "s2", "kind": "interactive", "status": "busy"}]
+
+    def boom(sid):
+        if sid == "s1":
+            raise ValueError("lstat: embedded null character")
+        return None
+
+    def tail_of(sid):
+        boom(sid)
+        return _pending_bash(1000.0)
+
+    first, second = await _fetch_states(rows, tail_of, boom)
+    assert first == state.SessionState(state.ACTIVE, "active", None)
+    assert second == state.SessionState(state.SHELL, "shell sleep 60", 995.0)
+
+
+async def test_fetch_reads_the_transcript_and_held_record_by_default(tmp_path):
+    d = tmp_path / "claude" / "projects" / "-tmp-a"
+    d.mkdir(parents=True)
+    call = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "sleep 60"}}
+    (d / "s1.jsonl").write_text(json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                                            "message": {"content": [call]}}) + "\n")
+    (tmp_path / "held").mkdir()
+    (tmp_path / "held" / "s1").write_text("1900000000\n")
+    view = await fetch_sessions(_runner(ROWS), lambda: {"fluffles": [], "members": []})
+    got = view.rows[0].session.state
+    assert got.kind == state.HELD and got.since == 1900000000.0
 
 
 async def test_fetch_agents_failure_raises():

@@ -736,3 +736,53 @@ def test_resolver_picks_up_a_new_subagent_file_without_a_transcript_change(repos
         f.write(json.dumps(_assistant(4, main, _tool("Edit", file_path=str(wt2 / "cart.py")), sidechain=True)) + "\n")
     ws = resolver(SID, str(main), "")
     assert (ws.source, ws.key, ws.tree) == ("work", "ABC-2", str(wt2))
+
+
+# --- Resolver.tail --------------------------------------------------------------------------------------------------
+
+
+def test_resolver_tail_rereads_only_a_changed_transcript(tmp_path, monkeypatch):
+    cfg, env = _config(tmp_path)
+    t = _transcript(cfg, [_user(1, "/r", "go")])
+    resolver = Resolver(env)
+    reads = []
+    real = worksite.compat.read_tail
+    monkeypatch.setattr(worksite.compat, "read_tail", lambda path, *a, **k: reads.append(path) or real(path, *a, **k))
+    first = resolver.tail(SID)
+    assert first.turn_start is not None and first.final_text == ""
+    assert resolver.tail(SID) is first and reads == [t]
+    with open(t, "a") as f:
+        f.write(json.dumps({**_assistant(2, "/r"), "message": {"role": "assistant",
+                                                                "content": [{"type": "text", "text": "Ship it?"}]}})
+                + "\n")
+    assert resolver.tail(SID).final_text == "Ship it?" and reads == [t, t]
+    t.unlink()
+    assert resolver.tail(SID) is None
+    assert resolver.tail("no-such-sid") is None
+
+
+def test_resolver_tail_reads_only_the_main_transcript(tmp_path, monkeypatch):
+    cfg, env = _config(tmp_path)
+    t = _transcript(cfg, [_user(1, "/r", "go")])
+    _subagent(cfg, "a", [_assistant(2, "/r", _bash("sleep 60"), sidechain=True)])
+    reads = []
+    real = worksite.compat.read_tail
+    monkeypatch.setattr(worksite.compat, "read_tail", lambda path, *a, **k: reads.append(path) or real(path, *a, **k))
+    resolver = Resolver(env)
+    resolver(SID, "/r", "")
+    assert resolver.tail(SID).pending is None
+    assert reads == [t]
+
+
+def test_resolver_keep_forgets_gone_sessions_tails(tmp_path):
+    cfg, env = _config(tmp_path)
+    other = "22222222-2222-4222-8222-222222222222"
+    _transcript(cfg, [_user(1, "/r", "hi")])
+    _transcript(cfg, [_user(1, "/r", "hi")], sid=other)
+    resolver = Resolver(env)
+    for sid in (SID, other):
+        resolver(sid, "/r", "")
+        resolver.tail(sid)
+    assert len(resolver._tails) == 2
+    resolver.keep({SID})
+    assert all(SID in str(p) for p in resolver._tails) and len(resolver._tails) == 1

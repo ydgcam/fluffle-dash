@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from fluffle import client, compat
+from fluffle.state import SessionState, derive_state
 from fluffle.worksite import Resolver, Worksite
 from glance.run import Runner, run
 from glance.snapshot import SourceError
@@ -25,6 +26,7 @@ class Session:
     # Where it works now: its checkout, that checkout's live branch and its ticket key (fluffle.worksite); `cwd` is
     # only where it launched. None until resolved.
     worksite: Worksite | None = None
+    state: SessionState | None = None  # interactive sessions only
 
 
 @dataclass(frozen=True)
@@ -98,12 +100,20 @@ Resolve = Callable[[str, str | None, str | None], Worksite]  # (session id, laun
 _RESOLVER = Resolver()
 
 
-def _with_worksites(sessions: list[Session], resolver: Resolve) -> list[Session]:
-    """Each session with where it works now, re-resolved (branches read live) on every fetch."""
+def _enrich(sessions: list[Session], resolver: Resolve, tail_of: Callable[[str], compat.Tail | None],
+            held_of: Callable[[str], float | None]) -> list[Session]:
+    """Each session with where it works now, re-resolved (branches read live) on every fetch, and, for an
+    interactive one, its state."""
     keep = getattr(resolver, "keep", None)
     if keep is not None:
         keep({s.session_id for s in sessions})
-    return [replace(s, worksite=_resolve_one(resolver, s)) for s in sessions]
+    out = []
+    for s in sessions:
+        s = replace(s, worksite=_resolve_one(resolver, s))
+        if s.kind == "interactive":
+            s = replace(s, state=_state_of(s, tail_of, held_of))
+        out.append(s)
+    return out
 
 
 def _resolve_one(resolver: Resolve, s: Session) -> Worksite | None:
@@ -114,9 +124,26 @@ def _resolve_one(resolver: Resolve, s: Session) -> Worksite | None:
         return None
 
 
+def _state_of(s: Session, tail_of: Callable[[str], compat.Tail | None],
+              held_of: Callable[[str], float | None]) -> SessionState:
+    """`s`'s state from its transcript tail and held record. A read that fails counts as no tail or no record, for
+    the same reason as in _resolve_one."""
+    try:
+        tail = tail_of(s.session_id)
+    except Exception:
+        tail = None
+    try:
+        held = held_of(s.session_id)
+    except Exception:
+        held = None
+    return derive_state(s.activity, tail, held)
+
+
 async def fetch_sessions(runner: Runner = run, roster_call: Callable[[], dict] | None = None,
-                         resolver: Resolve = _RESOLVER) -> SessionsView:
-    """List sessions via the claude CLI, with where each works now, labelled from the fluffled roster."""
+                         resolver: Resolve = _RESOLVER, tail_of: Callable[[str], compat.Tail | None] = _RESOLVER.tail,
+                         held_of: Callable[[str], float | None] = compat.read_held) -> SessionsView:
+    """List sessions via the claude CLI, with where each works now and what it is doing, labelled from the fluffled
+    roster."""
     if roster_call is None:
         def roster_call() -> dict:
             return client.call({"op": "roster"}, timeout=3)
@@ -129,7 +156,7 @@ async def fetch_sessions(runner: Runner = run, roster_call: Callable[[], dict] |
     if done.rc != 0:
         detail = done.stderr.strip().splitlines()[:1]
         raise SourceError("claude agents: " + (detail[0] if detail else f"exit {done.rc}"))
-    sessions = await asyncio.to_thread(_with_worksites, parse_agents(done.stdout), resolver)
+    sessions = await asyncio.to_thread(_enrich, parse_agents(done.stdout), resolver, tail_of, held_of)
     roster, note = None, None
     try:
         roster = parse_roster(await asyncio.to_thread(roster_call))
