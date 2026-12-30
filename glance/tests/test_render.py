@@ -7,6 +7,8 @@ from rich.cells import cell_len
 from rich.console import Console
 from rich.text import Text
 
+from fluffle import state as session_state
+from fluffle.state import SessionState
 from glance.sorting import Sort
 from glance import render
 from glance.sources.ticket_repos import resolve
@@ -1052,6 +1054,101 @@ def test_sessions_selected_row_reversed():
     marked = [n for n, line in enumerate(out.split("\n")) if any("reverse" in str(s.style) for s in line.spans)]
     assert marked == [2]
     assert not any("reverse" in str(s.style) for s in render.sessions_body(_sessions_view(), None, 100, 1000.0).spans)
+
+
+def _stated(name, sid, state, activity="busy"):
+    return dataclasses.replace(session(name, sid, activity), state=state)
+
+
+def _state_view(*states):
+    return SessionsView([SessionRow(_stated(f"w{n}", f"s{n}", st), "—") for n, st in enumerate(states)], None)
+
+
+def _cell(line: Text, needle: str) -> tuple[str, str]:
+    """(text, style) of the span covering `needle` in `line`."""
+    at = line.plain.index(needle)
+    span = next(s for s in line.spans if s.start <= at < s.end)
+    return line.plain[span.start:span.end], str(span.style)
+
+
+def _for_values(out: Text) -> list[str]:
+    """Each row's `for` cell, read from under the header."""
+    head, *rows = out.split("\n")
+    end = head.plain.index("for") + len("for")
+    return [row.plain[:end].split()[-1] for row in rows]
+
+
+def test_sessions_state_labels_and_colours():
+    cases = [(session_state.ACTIVE, "start·7 plan", "●", "green"), (session_state.SHELL, "shell pytest", "●", "blue"),
+             (session_state.HELD, "(held) question", "●", "red"), (session_state.WAITING, "(waiting)", "○", "yellow"),
+             (session_state.IDLE, "idle", "○", "dim")]
+    view = _state_view(*[SessionState(kind, label, None) for kind, label, _, _ in cases])
+    rows = lines(render.sessions_body(view, None, 100, 1000.0))[1:]
+    styled = render.sessions_body(view, None, 100, 1000.0).split("\n")[1:]
+    assert len(rows) == len(cases)
+    for line, (kind, label, glyph, colour) in zip(styled, cases):
+        text, style = _cell(line, label)
+        assert (text.rstrip(), style) == (label, colour)
+        assert _cell(line, glyph) == (glyph + " ", colour)
+        assert render.STATE_STYLE[kind] == colour and render.STATE_GLYPH[kind] == glyph
+
+
+def test_sessions_state_label_is_capped_and_cleaned():
+    view = _state_view(SessionState(session_state.SHELL, "shell \x1b" + "x" * 60, None))
+    line = render.sessions_body(view, None, 120, 1000.0).split("\n")[1]
+    text, _ = _cell(line, "shell")
+    assert cell_len(text) == 26 and text.endswith("…") and "\x1b" not in line.plain
+
+
+def test_sessions_for_column():
+    now = 1000.0
+    view = _state_view(SessionState(session_state.ACTIVE, "active", now - 240),
+                       SessionState(session_state.ACTIVE, "active", now - 240, floor=True),
+                       SessionState(session_state.IDLE, "idle", None),
+                       SessionState(session_state.ACTIVE, "active", None, floor=True))
+    view = SessionsView([SessionRow(dataclasses.replace(r.session, started_at=(now - 7200) * 1000), r.fluffle)
+                         for r in view.rows], None)
+    out = render.sessions_body(view, None, 100, now)
+    head = lines(out)[0]
+    assert head.index("fluffle") < head.index("for") < head.index("age")
+    assert _for_values(out) == ["4m", ">4m", "—", "—"]
+    for line in lines(out)[1:]:  # right-aligned under its header
+        assert line[head.index("for") + 2] in "m—"
+        assert line.endswith("2h")
+
+
+def test_sessions_background_row_unchanged():
+    bg = SessionRow(session("bg", "s2", "done", "background"), "—")
+    alone = render.sessions_body(SessionsView([bg], None), None, 100, 1000.0)
+    assert "for" not in lines(alone)[0].split()
+    row = alone.split("\n")[1]
+    assert row.plain.startswith("◆ ") and _cell(row, "◆") == ("◆ ", "cyan")
+    assert _cell(row, "done")[1] == "dim"
+    stated = _state_view(SessionState(session_state.ACTIVE, "active", 760.0)).rows
+    mixed = render.sessions_body(SessionsView([*stated, bg], None), None, 100, 1000.0).split("\n")[2]
+    assert _cell(mixed, "◆") == ("◆ ", "cyan") and _cell(mixed, "done")[1] == "dim"
+    assert "—" not in mixed.plain[:mixed.plain.index("/tmp/x")]
+
+
+def test_sessions_narrow_drops_for_before_age():
+    state = SessionState(session_state.HELD, "(held) permission " + "Tool" * 10, 760.0)
+    s = dataclasses.replace(_stated("worker-two", "s1", state), started_at=400_000.0, cwd="/srv/" + "deep/" * 20)
+    view = SessionsView([SessionRow(s, "alpha/worker")], None)
+    wide = render.sessions_body(view, None, 120, 1000.0, tickets={"s1": "DEMO-1"})
+    assert {"ticket", "for", "age"} <= set(lines(wide)[0].split())
+    out = render.sessions_body(view, None, 70, 1000.0, tickets={"s1": "DEMO-1"})
+    head, row = out.split("\n")
+    assert all(cell_len(line) <= 70 for line in lines(out))
+    assert "age" in head.plain.split() and not {"for", "ticket"} & set(head.plain.split())
+    assert _cell(row, "(held)")[0].endswith("…") and row.plain.endswith("10m")
+
+
+def test_sessions_ticket_drops_before_for():
+    view = _state_view(SessionState(session_state.ACTIVE, "active", 760.0))
+    heads = [lines(render.sessions_body(view, None, w, 1000.0, tickets={"s0": "DEMO-1"}))[0].split()
+             for w in range(30, 100)]
+    assert any("for" in h and "ticket" not in h for h in heads)
+    assert not any("ticket" in h and "for" not in h for h in heads)
 
 
 def test_sessions_row_line():
