@@ -137,6 +137,11 @@ def claude_agents() -> list[dict]:
 
 
 GUARD = Path(__file__).resolve().with_name("courier_guard.py")
+# Read once, at start: fluffled is long-lived, and fluffle being reinstalled or moved under it once left the guard's
+# path pointing at a deleted file. The hook then could not start, Claude Code blocked every send, and each wake was
+# retried for days. The guard imports nothing from fluffle (it runs under -I), so its source runs on its own.
+GUARD_SRC = GUARD.read_text(encoding="utf-8")
+PYTHON = sys.executable
 
 
 def reads_like_request(body: str) -> bool:
@@ -167,7 +172,9 @@ def courier_retry_delay(previous: float | None) -> float:
 
 def courier_settings(expect_path: str) -> str:
     """--settings JSON: a PreToolUse hook that pins SendMessage to one delivery."""
-    cmd = " ".join(shlex.quote(a) for a in (sys.executable, "-I", str(GUARD), expect_path))
+    # `|| exit 2`: any other exit (127 when the interpreter is gone, say) is a non-blocking hook error to Claude
+    # Code, which would run the send unguarded. The guard itself exits only 0 (allow) or 2 (block).
+    cmd = " ".join(shlex.quote(a) for a in (PYTHON, "-I", "-c", GUARD_SRC, expect_path)) + " || exit 2"
     return json.dumps({"hooks": {"PreToolUse": [
         {"matcher": "SendMessage", "hooks": [{"type": "command", "command": cmd}]}]}})
 
@@ -198,7 +205,24 @@ def courier_delivered(stream: str, name: str, text: str) -> bool:
     rewrites it to the canonical input (`summary` included), so this checks
     `to` and `message` (which the guard requires to match exactly) and the
     tool's own success verdict; the guard is what pins the rest."""
-    sends, ok = set(), set()
+    return courier_failure(stream, name, text) is None
+
+
+FAILURE_DETAIL = 160  # characters of a tool error kept in the log line
+
+
+def _result_text(content) -> str:
+    if isinstance(content, list):
+        return "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return content if isinstance(content, str) else ""
+
+
+def courier_failure(stream: str, name: str, text: str) -> str | None:
+    """Why the courier's stream-json output shows no confirmed delivery of `text` to `name`, or None if it does:
+    "no SendMessage call", "blocked: <tool error>" (a hook, the guard included, refused it), or "send failed:
+    <result>" (SendMessage ran and said it could not deliver)."""
+    sends: set = set()
+    results: dict = {}
     for line in stream.splitlines():
         try:
             event = json.loads(line)
@@ -216,10 +240,19 @@ def courier_delivered(stream: str, name: str, text: str) -> bool:
                     and block.get("name") == "SendMessage" and isinstance(args, dict)
                     and args.get("to") == name and args.get("message") == text):
                 sends.add(block.get("id"))
-            elif (event.get("type") == "user" and block.get("type") == "tool_result"
-                    and not block.get("is_error") and _send_succeeded(block.get("content"))):
-                ok.add(block.get("tool_use_id"))
-    return bool(sends & ok - {None})
+            elif event.get("type") == "user" and block.get("type") == "tool_result":
+                results[block.get("tool_use_id")] = block
+    sends.discard(None)
+    if not sends:
+        return "no SendMessage call"
+    seen = [results[i] for i in sends if i in results]
+    for block in seen:
+        if not block.get("is_error") and _send_succeeded(block.get("content")):
+            return None
+    for block in seen:
+        detail = _log_safe_text(_result_text(block.get("content")), FAILURE_DETAIL)
+        return f"blocked: {detail}" if block.get("is_error") else f"send failed: {detail}"
+    return "no result for the SendMessage call"
 
 
 def _send_succeeded(content) -> bool:
@@ -237,6 +270,8 @@ def _send_succeeded(content) -> bool:
 
 async def run_courier(name: str, text: str) -> None:
     """Carry `text` to the session `name`; raises unless delivery is confirmed."""
+    if not os.path.exists(PYTHON):
+        raise RuntimeError(f"fluffled's python ({PYTHON}) is gone: fluffle was reinstalled or moved; restart fluffled")
     fd, expect = tempfile.mkstemp(dir=paths.runtime_dir(), prefix="courier-", suffix=".json")
     try:
         with os.fdopen(fd, "w") as f:
@@ -253,12 +288,18 @@ async def run_courier(name: str, text: str) -> None:
             raise
         if proc.returncode != 0:
             raise RuntimeError(f"courier exited {proc.returncode}")
-        if not courier_delivered(out.decode(errors="replace"), name, text):
-            raise RuntimeError("courier did not confirm the delivery")
+        reason = courier_failure(out.decode(errors="replace"), name, text)
+        if reason is not None:
+            raise RuntimeError(f"courier did not confirm the delivery: {reason}")
     except asyncio.TimeoutError:
         raise RuntimeError("courier timed out") from None
     finally:
         Path(expect).unlink(missing_ok=True)
+
+
+def _log_safe_text(text: str, limit: int) -> str:
+    """Untrusted text (a tool error, say) made safe for one log line."""
+    return " ".join(strip_hidden(text)[0].split())[:limit]
 
 
 def _log_safe(op: str) -> str:

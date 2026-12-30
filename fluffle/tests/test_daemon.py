@@ -3,6 +3,7 @@ import re
 import json
 import os
 import socket
+import subprocess
 import time
 from pathlib import Path
 
@@ -682,7 +683,8 @@ def test_courier_argv_is_locked_down():
     assert entry["matcher"] == "SendMessage"
     [cmd] = entry["hooks"]
     assert cmd["type"] == "command"
-    assert str(daemon.GUARD) in cmd["command"] and "/rt/courier-x.json" in cmd["command"]
+    assert str(daemon.GUARD) not in cmd["command"]  # the guard's source runs inline: no file that can vanish
+    assert " -I -c " in cmd["command"] and cmd["command"].endswith(" /rt/courier-x.json || exit 2")
     assert argv[-2] == "--"
     assert "two" in argv[-1] and "[fluffle message]\n│ hi" in argv[-1]
 
@@ -716,13 +718,59 @@ def test_courier_delivered_needs_exact_successful_send():
     assert not d("not json\n" + _stream({"type": "result"}), "two", "hi")
 
 
+def test_courier_failure_names_the_reason():
+    f = daemon.courier_failure
+    assert f(_stream(_use("two", "hi"), _result()), "two", "hi") is None
+    assert f(_stream(_use("two", "hi"), _result(success=False)), "two", "hi").startswith("send failed")
+    assert f("not json\n", "two", "hi") == "no SendMessage call"
+    assert f(_stream(_use("other", "hi"), _result()), "two", "hi") == "no SendMessage call"
+    # A PreToolUse hook that can't start (its script gone after the package moved) blocks the send; say so.
+    blocked = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+               "content": "PreToolUse:SendMessage hook error: python: can't open file '/old/courier_guard.py'"}]}}
+    reason = f(_stream(_use("two", "hi"), blocked), "two", "hi")
+    assert reason.startswith("blocked: ") and "can't open file" in reason and len(reason) <= 200
+
+
+def test_guard_command_survives_the_package_moving(tmp_path, monkeypatch):
+    # fluffled is long-lived; fluffle being reinstalled or moved under it once left every courier's guard pointing
+    # at a deleted file, so every wake was blocked and retried for days. The command must not need that file.
+    monkeypatch.setattr(daemon, "GUARD", tmp_path / "gone" / "courier_guard.py")
+    expect = tmp_path / "courier-x.json"
+    expect.write_text(json.dumps({"to": "two", "message": "hi"}))
+    cmd = json.loads(daemon.courier_settings(str(expect)))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "SendMessage", "tool_input": {"to": "two", "message": "hi"}}
+    r = subprocess.run(["bash", "-c", cmd], input=json.dumps(payload), capture_output=True, text=True, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
+def test_guard_command_fails_closed_when_its_python_is_gone(tmp_path, monkeypatch):
+    # A hook exiting 127 (interpreter not found) is a non-blocking error to Claude Code: the send would run unguarded.
+    monkeypatch.setattr(daemon, "PYTHON", str(tmp_path / "gone" / "python"))
+    expect = tmp_path / "courier-x.json"
+    expect.write_text(json.dumps({"to": "two", "message": "hi"}))
+    cmd = json.loads(daemon.courier_settings(str(expect)))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "SendMessage", "tool_input": {"to": "two", "message": "hi"}}
+    r = subprocess.run(["sh", "-c", cmd], input=json.dumps(payload), capture_output=True, text=True, cwd=tmp_path)
+    assert r.returncode == 2
+
+
+async def test_run_courier_says_restart_when_its_python_is_gone(fake_claude, monkeypatch, shortdir):
+    monkeypatch.setenv("FAKE_SUCCESS", "1")
+    monkeypatch.setattr(daemon, "PYTHON", str(shortdir / "gone" / "python"))
+    with pytest.raises(RuntimeError, match="restart fluffled"):
+        await daemon.run_courier("two", "the text")
+    assert list(paths.runtime_dir().glob("courier-*")) == []
+
+
 FAKE_CLAUDE = """#!/usr/bin/env python3
-import json, os, sys
+import json, os, shlex, sys
 argv = sys.argv[1:]
 out = os.environ["FAKE_LOG"]
 settings = json.loads(argv[argv.index("--settings") + 1])
 cmd = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-expect = cmd.split()[-1]
+words = shlex.split(cmd)
+expect = words[words.index("||") - 1]
 with open(out, "w") as f:
     json.dump({"cwd": os.getcwd(), "argv": argv, "expect_mode": oct(os.stat(expect).st_mode & 0o777),
                "expect": json.load(open(expect))}, f)
@@ -758,7 +806,7 @@ async def test_run_courier_neutral_cwd_and_private_expectation(fake_claude, monk
 
 async def test_run_courier_raises_without_confirmed_send(fake_claude, monkeypatch):
     monkeypatch.setenv("FAKE_SUCCESS", "0")
-    with pytest.raises(RuntimeError, match="did not confirm"):
+    with pytest.raises(RuntimeError, match="did not confirm the delivery: send failed"):
         await daemon.run_courier("two", "the text")
     assert list(paths.runtime_dir().glob("courier-*")) == []
 
