@@ -46,8 +46,8 @@ def looks_like_question(text: str) -> bool:
 
 
 def derive_state(activity: str, tail: compat.Tail | None, held_at: float | None) -> SessionState:
-    """The session's display state from its listed activity, its transcript tail and when it was last held on an
-    input-needing notification (compat.read_held). The first rule that matches wins."""
+    """The session's display state from its listed activity, its transcript tail and when it was last held on a
+    permission prompt. The first rule that matches wins."""
     busy = activity == "busy"
     if tail is None:
         return SessionState(ACTIVE, "active", None) if busy else SessionState(IDLE, "idle", None)
@@ -60,12 +60,6 @@ def derive_state(activity: str, tail: compat.Tail | None, held_at: float | None)
     if (pending and held_at is not None and held_at >= pending.at - 1
             and (pending.started_at is None or pending.started_at < held_at - 1)):
         return SessionState(HELD, f"(held) permission {pending.name}", held_at)
-    # An input prompt with no tool call behind it (an agent asking for input). Drain, Stop and SessionEnd clear the
-    # record, so one newer than everything in the transcript is still current. With no times read, it stands.
-    if not pending and held_at is not None:
-        newest = max((x for x in (tail.final_at, tail.turn_start, tail.oldest) if x is not None), default=held_at)
-        if held_at >= newest - 1:
-            return SessionState(HELD, "(held) input", held_at)
 
     if not busy:
         if held := tail.held:
