@@ -505,7 +505,7 @@ assert_record() {  # SID MESSAGE
     setup_held
     seed_held s-1
     mkdir -p "$TEST_ROOT/nojq"
-    for tool in bash cat date mkdir mktemp mv rm; do ln -s "$(command -v "$tool")" "$TEST_ROOT/nojq/$tool"; done
+    for tool in bash cat date find mkdir mktemp mv rm; do ln -s "$(command -v "$tool")" "$TEST_ROOT/nojq/$tool"; done
     export FLUFFLE_ENABLED_FILE="$TEST_ROOT/fluffle.enabled"
     : > "$FLUFFLE_ENABLED_FILE"
     for event in notify drain stop end; do
@@ -515,4 +515,51 @@ assert_record() {  # SID MESSAGE
         [ -z "$output" ]
     done
     [ "$(cat "$FLUFFLE_HELD_DIR/s-1")" = "$(printf '1\nmsg')" ]
+}
+
+@test "held: notify elicitation_url_dialog and agent_needs_input write the record" {
+    setup_held
+    for type in elicitation_url_dialog agent_needs_input; do
+        sid="${type//_/-}"
+        hook notify "{\"session_id\":\"$sid\",\"notification_type\":\"$type\",\"message\":\"m\"}"
+        [ "$status" -eq 0 ]
+        assert_record "$sid" m
+    done
+}
+
+@test "held: notify auth_success writes nothing" {
+    setup_held
+    hook notify '{"session_id":"s-1","notification_type":"auth_success","message":"permission granted"}'
+    [ "$status" -eq 0 ]
+    [ ! -e "$FLUFFLE_HELD_DIR" ]
+}
+
+@test "held: a non-ASCII session id writes nothing, under a UTF-8 locale" {
+    setup_held
+    export LC_ALL=en_US.UTF-8
+    hook notify '{"session_id":"é","notification_type":"permission_prompt","message":"m"}'
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ ! -e "$FLUFFLE_HELD_DIR" ]
+}
+
+@test "held: a drain also removes records and temp files older than 12 hours" {
+    setup_held
+    seed_held s-1 s-old s-fresh
+    : > "$FLUFFLE_HELD_DIR/.tmp.abc123"
+    old="$(date -v-13H +%Y%m%d%H%M 2>/dev/null || date -d '13 hours ago' +%Y%m%d%H%M)"
+    touch -t "$old" "$FLUFFLE_HELD_DIR/s-old" "$FLUFFLE_HELD_DIR/.tmp.abc123"
+    hook drain '{"session_id":"s-1"}'
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(ls -A "$FLUFFLE_HELD_DIR")" = s-fresh ]
+}
+
+@test "member: notify and end never reach python" {
+    export FLUFFLE_HELD_DIR="$TEST_ROOT/held"
+    for event in notify end; do
+        hook "$event" '{"session_id":"s-member","notification_type":"permission_prompt","message":"m"}'
+        [ "$status" -eq 0 ]
+    done
+    [ ! -s "$STUB_LOG" ]
 }
