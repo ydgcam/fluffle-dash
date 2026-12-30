@@ -549,8 +549,9 @@ class _Session(NamedTuple):
 class Resolver:
     """Worksites for live sessions. Parsed events are cached per transcript file (the session's and each of its
     newest subagents') by mtime and size, so an unchanged session costs a few stats; every call re-runs resolve, so
-    checkouts and branches are always read live. Call it on every refresh; `keep` forgets sessions that are gone.
-    Safe to share between threads (calls run one at a time)."""
+    checkouts and branches are always read live. `tail` gives the session's transcript tail from the same kind of
+    cache. Call it on every refresh; `keep` forgets sessions that are gone. Safe to share between threads (calls run
+    one at a time)."""
 
     def __init__(self, env=None):
         self._lock = threading.Lock()
@@ -558,6 +559,7 @@ class Resolver:
         self._config = str(compat.config_dir(env))
         self._sessions: dict[str, _Session] = {}
         self._files: dict[Path, tuple[Stamp, list[Event]]] = {}
+        self._tails: dict[Path, tuple[Stamp, compat.Tail]] = {}
 
     def _events(self, path: Path, stamp: Stamp, main: bool) -> list[Event]:
         hit = self._files.get(path)
@@ -598,8 +600,23 @@ class Resolver:
         evs.sort(key=lambda e: e.ts, reverse=True)  # stable: same-second events keep their transcript order
         return resolve(evs, s.declared or declared_key(None, name), s.shell, launch_cwd)
 
+    def tail(self, sid: str) -> compat.Tail | None:
+        """compat.read_tail of the session's own transcript, re-read only when its mtime or size changed; None without
+        a transcript. Subagent transcripts are never read: the tail describes the main thread's turn."""
+        with self._lock:
+            found = self._transcript(sid)
+            if found is None:
+                return None
+            path, stamp = found
+            hit = self._tails.get(path)
+            if hit and hit[0] == stamp:
+                return hit[1]
+            tail = compat.read_tail(path)
+            self._tails[path] = (stamp, tail)
+            return tail
+
     def keep(self, sids: set[str]) -> None:
-        """Forget sessions that are gone, and their cached files."""
+        """Forget sessions that are gone, and their cached files and tails."""
         with self._lock:
             self._forget(set(sids))
 
@@ -609,3 +626,5 @@ class Resolver:
         live = {p for s in self._sessions.values() for p in s.files}
         for p in self._files.keys() - live:
             del self._files[p]
+        for p in self._tails.keys() - live:
+            del self._tails[p]
