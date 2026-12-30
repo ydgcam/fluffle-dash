@@ -418,6 +418,12 @@ def print_result_text(stdout: str) -> str | None:
 # --- the hook contract --------------------------------------------------------------------------------------------
 
 STOP_WAKE_EXIT = 2  # a Stop hook (asyncRewake) that exits 2 hands its stderr to the session as its next input
+WAKE_RE = re.compile(r"\[fluffle\] \d+ new fluffle messages? ")  # fluffled's courier wake line (daemon.wake_text)
+
+
+def is_wake(prompt) -> bool:
+    """Whether a prompt carries fluffled's courier wake line."""
+    return isinstance(prompt, str) and WAKE_RE.search(prompt) is not None
 
 
 def hook_session_id(payload) -> str | None:

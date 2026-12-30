@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from fluffle import hook, paths
+from fluffle import compat, daemon, hook, paths
 
 
 def run_hook(event, payload, monkeypatch, capsys, **kw):
@@ -80,6 +80,41 @@ async def test_drain_outputs_additional_context_json(h, monkeypatch, capsys):
     data = json.loads(out)["hookSpecificOutput"]
     assert data["hookEventName"] == "PostToolUse"
     assert "hello" in data["additionalContext"]
+
+
+def _wake_prompt(n=1):
+    return ('Another Claude session sent a message:\n<cross-session-message from="uds:/tmp/x.sock" from-name="fluffle-1">\n'
+            f"{daemon.wake_text(n)}\n</cross-session-message>")
+
+
+async def test_drain_in_a_wake_turn_says_this_is_the_mail(h, monkeypatch, capsys):
+    import asyncio
+    await _pend(h, "s2")
+    code, out, err = await asyncio.to_thread(
+        run_hook, "drain",
+        {"session_id": "s2", "hook_event_name": "UserPromptSubmit", "prompt": _wake_prompt()},
+        monkeypatch, capsys)
+    assert code == 0
+    ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "hello" in ctx
+    assert hook.WAKE_DELIVERED in ctx
+
+
+async def test_drain_after_an_ordinary_prompt_adds_no_wake_note(h, monkeypatch, capsys):
+    import asyncio
+    await _pend(h, "s2")
+    code, out, err = await asyncio.to_thread(
+        run_hook, "drain",
+        {"session_id": "s2", "hook_event_name": "UserPromptSubmit", "prompt": "fix the failing test"},
+        monkeypatch, capsys)
+    ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "hello" in ctx and hook.WAKE_DELIVERED not in ctx
+
+
+def test_is_wake_matches_only_the_wake_line():
+    assert compat.is_wake(_wake_prompt(1)) and compat.is_wake(_wake_prompt(4))
+    assert not compat.is_wake("[fluffle] something else")
+    assert not compat.is_wake(None)
 
 
 async def test_drain_silent_when_empty(h, monkeypatch, capsys):

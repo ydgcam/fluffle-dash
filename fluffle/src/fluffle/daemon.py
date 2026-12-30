@@ -147,11 +147,15 @@ def reads_like_request(body: str) -> bool:
 
 def wake_text(count: int) -> str:
     """What the courier sends: a fixed wake line with only a count in it. The mail itself stays pending for the
-    hook to deliver in the woken turn, so no peer text passes through the courier's model, and the text is short
-    enough to copy verbatim (a long digest once made every verbatim copy fail and blocked the whole queue)."""
+    hooks to deliver, so no peer text passes through the courier's model, and the text is short enough to copy
+    verbatim (a long digest once made every verbatim copy fail and blocked the whole queue).
+
+    The wake arrives as a prompt, so the UserPromptSubmit drain usually shows the mail in the woken turn itself;
+    the Stop hook delivers it only when that drain didn't. The line must not tell the session to end the turn
+    regardless: sessions did, with the mail (a starter prompt, say) already shown, and sat idle."""
     noun = "message" if count == 1 else "messages"
-    return (f"[fluffle] {count} new fluffle {noun} waiting for you. They are delivered when this turn ends: "
-            f"reply in one line and end the turn.")
+    return (f"[fluffle] {count} new fluffle {noun} for you. If the mail is shown in this turn, act on it now; "
+            f"otherwise reply in one line and end the turn to receive it.")
 
 
 def courier_retry_delay(previous: float | None) -> float:
