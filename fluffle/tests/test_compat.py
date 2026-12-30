@@ -497,12 +497,29 @@ def test_tail_tool_result_and_meta_do_not_start_a_turn(tmp_path):
 @pytest.mark.parametrize("content", [
     "Another Claude session sent a message: hello",
     "<task-notification><task-id>1</task-id></task-notification>",
-    "<command-name>/ping</command-name>",
+    "<command-message>ping</command-message>\n<command-name>/ping</command-name>",  # a skill or prompt command
     [{"type": "text", "text": "a plain prompt"}],
 ])
 def test_tail_fluffle_wake_and_task_notification_start_a_turn(tmp_path, content):
     tail = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _say(1, "done"), _user(2, content)))
     assert tail.turn_start == _epoch(2)
+
+
+@pytest.mark.parametrize("content", [
+    "<command-name>/mcp</command-name>\n<command-message>mcp</command-message>\n<command-args></command-args>",
+    [{"type": "text", "text": "<command-name>/clear</command-name>"}],
+])
+def test_tail_local_slash_command_does_not_start_a_turn(tmp_path, content):
+    held = "Approve it?\n▸ tk start-ticket · held · approve the spec"
+    tail = compat.read_tail(_jsonl(
+        tmp_path,
+        _user(0, "go"),
+        _say(1, held),
+        _user(2, content),
+        _user(3, "<local-command-stdout>Reconnected</local-command-stdout>"),
+    ))
+    assert tail.turn_start == _epoch(0)
+    assert tail.held.label == "approve the spec"
 
 
 def test_tail_held_only_when_in_final_text(tmp_path):
