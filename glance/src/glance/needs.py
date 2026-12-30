@@ -21,18 +21,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fluffle import client
-from fluffle.launcher import PS, parse_ps
 from fluffle.state import HELD
 from glance import sessionops
 from glance.config import NeedsConfig
-from glance.run import Runner
-from glance.snapshot import SourceError
 from glance.sources.reviews import APPROVAL, CHANGES, COMMENT, TASK, UPDATE, ReviewItem
 from glance.sources.sessions import SessionRow
 
-PANES_ARGV = ["tmux", "list-panes", "-a", "-F", "#{window_id}\t#{pane_pid}"]
-TIMEOUT = 3
-MAX_DEPTH = 64  # ancestry walk cap: a ppid loop in a ps snapshot ends here
 # Other people's event kinds that count on the operator's own PRs; a PR the operator reviews also counts updates.
 AUTHORED_KINDS = frozenset({CHANGES, APPROVAL, COMMENT, TASK})
 REVIEW_KINDS = AUTHORED_KINDS | {UPDATE}
@@ -50,50 +44,6 @@ class Need:
     kind: str  # session, fluffle or pr
     label: str
     target: str | None  # session: its session id; pr: its URL
-
-
-# ---- a session's tmux window
-
-
-def parse_panes(text: str) -> dict[int, str]:
-    """pane pid -> window id, from `tmux list-panes -a -F "#{window_id}\t#{pane_pid}"` (PANES_ARGV); bad lines are
-    skipped."""
-    out: dict[int, str] = {}
-    for line in text.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 2 and parts[1].isdigit():
-            out[int(parts[1])] = parts[0]
-    return out
-
-
-def window_of(pid: int, panes: dict[int, str], procs: dict[int, tuple[int, str]]) -> str | None:
-    """The window of the pane whose process is `pid` or its nearest ancestor; None when no ancestor is a pane."""
-    cur = pid
-    for _ in range(MAX_DEPTH):
-        if cur in panes:
-            return panes[cur]
-        parent = procs.get(cur)
-        if parent is None:
-            return None
-        cur = parent[0]
-    return None
-
-
-async def _stdout(runner: Runner, argv: list[str]) -> str | None:
-    try:
-        done = await runner(argv, TIMEOUT)
-    except (SourceError, OSError):
-        return None
-    return done.stdout if done.rc == 0 else None
-
-
-async def find_window(runner: Runner, pid: int) -> str | None:
-    """The tmux window process `pid` runs in; None when tmux or ps fails or it is in no pane. Never raises."""
-    text = await _stdout(runner, PANES_ARGV)
-    if not text:
-        return None
-    ps = await _stdout(runner, PS)
-    return window_of(pid, parse_panes(text), parse_ps(ps) if ps else {})
 
 
 async def fetch(roster_call: Callable[[], dict]) -> Raw:

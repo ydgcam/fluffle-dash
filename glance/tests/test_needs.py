@@ -8,24 +8,10 @@ from fluffle import client
 from fluffle.state import ACTIVE, HELD, IDLE, WAITING, SessionState
 from glance import needs
 from glance.config import NeedsConfig
-from glance.run import Completed
-from glance.snapshot import SourceError
 from glance.sources.reviews import COMMENT, TASK, UPDATE, PrEvent, ReviewItem
 from glance.sources.sessions import Session, SessionRow
 
 T0 = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
-PANES = "\n".join(["@0\t100", "@2\t200", "@2\t201", "@3\t300", "@4\t400"])
-PS = "\n".join([
-    "  100     1 -zsh",
-    "  200     1 -zsh",
-    "  210   200 claude --resume",
-    "  211   210 node mcp",
-    "  201     1 -zsh",
-    "  220   201 claude",
-    "  300     1 -zsh",
-    "  310   300 claude",
-    "  400     1 -zsh",
-])
 
 
 def item(pr_id=1, *, authored=True, updated=T0, changes=False, title="Fix it", events=()) -> ReviewItem:
@@ -42,60 +28,8 @@ def after(minutes, kind=COMMENT) -> PrEvent:
     return PrEvent(kind, T0 + timedelta(minutes=minutes))
 
 
-# ---- tmux and ps: a session's window
-
-
-def test_parse_panes_maps_each_pane_pid_to_its_window():
-    assert needs.parse_panes(PANES) == {100: "@0", 200: "@2", 201: "@2", 300: "@3", 400: "@4"}
-    assert needs.parse_panes("junk\n@1\tnotapid\n\n@5\t7\textra\n") == {}
-
-
-def test_window_of_walks_ancestry():
-    panes, procs = needs.parse_panes(PANES), needs.parse_ps(PS)
-    assert needs.window_of(211, panes, procs) == "@2"  # node -> claude -> the pane's shell
-    assert needs.window_of(220, panes, procs) == "@2"
-    assert needs.window_of(310, panes, procs) == "@3"
-    assert needs.window_of(400, panes, procs) == "@4"  # the pane's own process
-    assert needs.window_of(999, panes, procs) is None
-
-
-def test_window_of_survives_a_ppid_loop():
-    assert needs.window_of(5, {7: "@1"}, {5: (6, "a"), 6: (5, "b")}) is None
-
-
-class Runner:
-    def __init__(self, answers):
-        self.answers = answers
-        self.calls = []
-
-    async def __call__(self, argv, timeout, **kw):
-        self.calls.append(argv)
-        a = self.answers[argv[0]]
-        if isinstance(a, Exception):
-            raise a
-        return a
-
-
 def run(coro):
     return asyncio.run(coro)
-
-
-def test_find_window_reads_panes_and_ps():
-    r = Runner({"tmux": Completed(0, PANES, ""), "ps": Completed(0, PS, "")})
-    assert run(needs.find_window(r, 210)) == "@2"
-    assert r.calls == [needs.PANES_ARGV, needs.PS]
-
-
-@pytest.mark.parametrize("answer", [Completed(1, "", "no server"), SourceError("tmux not found", stop=True)])
-def test_find_window_none_when_tmux_fails(answer):
-    r = Runner({"tmux": answer})
-    assert run(needs.find_window(r, 210)) is None
-    assert [a[0] for a in r.calls] == ["tmux"]
-
-
-def test_find_window_none_when_ps_fails_and_the_pid_is_no_pane():
-    r = Runner({"tmux": Completed(0, PANES, ""), "ps": OSError("no ps")})
-    assert run(needs.find_window(r, 210)) is None
 
 
 # ---- fetch: the held count
