@@ -1,9 +1,10 @@
 """Reviews: open Bitbucket PRs waiting on the operator (review requested, ready for re-review), and every open PR of
 the operator's own: those that need a response, and those only waiting on reviewers or still drafts."""
 
+import asyncio
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from glance import debuglog
@@ -29,6 +30,7 @@ CHANGES_REQUESTED = "changes_requested"
 # repo_errors key for a failed listing of the operator's own PRs (repo slugs never contain a space).
 MY_PRS_ERROR = "my PRs"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+ACTIVITY_CONCURRENCY = 4  # activity calls in flight at once on a poll
 _ORDER = {DRAFT_REVIEW: 0, REREVIEW: 1, REVIEW: 2, MINE: 3, UNKNOWN: 4, WAITING: 5, ON_AUTHOR: 6, YOU_APPROVED: 7,
           DRAFT: 8}
 
@@ -452,6 +454,29 @@ class ReviewsSource:
                 self._activity[(repo, pr_id)] = (updated, events)
         return events + others_events([], tasks, me)
 
+    async def _fill_events(self, items: list[ReviewItem], jobs: list[tuple[int, str, dict, int, list[dict] | None]],
+                           me: str) -> None:
+        """Set the events of items[index] for each (index, repo, pr, pr_id, tasks) job, from _events_for, with at most
+        ACTIVITY_CONCURRENCY activity calls in flight. A back-off error cancels the rest and propagates."""
+        if not jobs:
+            return
+        gate = asyncio.Semaphore(ACTIVITY_CONCURRENCY)
+
+        async def one(repo: str, pr: dict, pr_id: int, tasks: list[dict] | None) -> tuple[PrEvent, ...] | None:
+            async with gate:
+                return await self._events_for(repo, pr, pr_id, tasks, me)
+
+        runs = [asyncio.ensure_future(one(*job[1:])) for job in jobs]
+        try:
+            found = await asyncio.gather(*runs)
+        except BaseException:
+            for run in runs:
+                run.cancel()
+            await asyncio.gather(*runs, return_exceptions=True)
+            raise
+        for (index, *_), events in zip(jobs, found):
+            items[index] = replace(items[index], events=events)
+
     async def _mine(self, me: str, errors: dict[str, str]) -> tuple[list[ReviewItem], set[tuple[str, int]]]:
         """The operator's own open PRs in the configured repos that need a response, and every key seen.
 
@@ -466,6 +491,7 @@ class ReviewsSource:
             return [], set()
         repos = set(self._cfg.repos)
         items: list[ReviewItem] = []
+        jobs: list[tuple[int, str, dict, int, list[dict] | None]] = []
         seen: set[tuple[str, int]] = set()
         for pr in prs:
             repo = _dest_repo(pr, self._cfg.workspace)
@@ -494,6 +520,7 @@ class ReviewsSource:
             kind = _with_pending(kind, pending, read=tasks is not None)
             seen_tasks = tasks if tasks is not None else partial or []
             title = pr.get("title")
+            jobs.append((len(items), repo, pr, pr_id, tasks))
             items.append(ReviewItem(
                 kind=kind,
                 repo=repo,
@@ -509,8 +536,9 @@ class ReviewsSource:
                 reviewers=reviewers_of(pr, seen_tasks, complete=tasks is not None and partial is None, me=me),
                 open_tasks=open_tasks(tasks),
                 my_pending=pending or 0,
-                events=await self._events_for(repo, pr, pr_id, tasks, me),
+                events=None,  # filled in below
             ))
+        await self._fill_events(items, jobs, me)
         self._mine_keys = seen
         return items, seen
 
@@ -530,6 +558,7 @@ class ReviewsSource:
                     outages.append(exc)
                 errors[repo] = str(exc)
                 continue
+            jobs: list[tuple[int, str, dict, int, list[dict] | None]] = []
             for pr in prs:
                 pr_id = _pr_id(pr)
                 if pr_id is None:
@@ -557,6 +586,7 @@ class ReviewsSource:
                 kind = _with_pending(kind, pending, read=tasks is not None)
                 title = pr.get("title")
                 seen_tasks = tasks if tasks is not None else partial or []
+                jobs.append((len(items), repo, pr, pr_id, tasks))
                 items.append(ReviewItem(
                     kind=kind,
                     repo=repo,
@@ -568,8 +598,10 @@ class ReviewsSource:
                     reviewers=reviewers_of(pr, seen_tasks, complete=tasks is not None, me=me),
                     open_tasks=open_tasks(tasks),
                     my_pending=pending or 0,
-                    events=await self._events_for(repo, pr, pr_id, tasks, me),
+                    events=None,  # filled in below
                 ))
+            # Before the next repo is listed, so a back-off here still stops the poll there.
+            await self._fill_events(items, jobs, me)
         if outages and len(outages) == len(self._cfg.repos):
             # Every repo hit a 5xx or a network error: one error, so the Poller backs off and keeps the last data.
             first = outages[0]

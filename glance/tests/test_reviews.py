@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import json
 import re
@@ -1492,6 +1493,71 @@ async def test_activity_429_backs_off_whole_poll():
     with pytest.raises(BitbucketError) as ei:
         await src.fetch()
     assert ei.value.retry_after == 60
+    assert not any(p.startswith(REPO_B) for _, p in fake.requests)
+
+
+def many_prs(fake, ids):
+    fake.data["prs"] = {"repo-a": [{**pr(), "id": n} for n in ids], "repo-b": []}
+    fake.data["tasks"] = {}
+    fake.data["activity"] = {f"repo-a/{n}": [comment(OTHER)] for n in ids}
+
+
+def watch_activity(src, fail=None):
+    """Wrap the client's activity call: records each PR fetched and the most calls in flight at once."""
+    seen = {"calls": [], "inflight": 0, "peak": 0}
+    real = src._client.pr_activity
+
+    async def slow(repo, pr_id):
+        seen["calls"].append(pr_id)
+        seen["inflight"] += 1
+        seen["peak"] = max(seen["peak"], seen["inflight"])
+        try:
+            await asyncio.sleep(0.01)
+            if fail and pr_id in fail:
+                raise fail[pr_id]
+            return await real(repo, pr_id)
+        finally:
+            seen["inflight"] -= 1
+
+    src._client.pr_activity = slow
+    return seen
+
+
+async def test_activity_misses_are_fetched_concurrently_up_to_four():
+    fake = FakeBitbucket()
+    many_prs(fake, range(1, 8))
+    src, _ = make(fake)
+    seen = watch_activity(src)
+    view = await src.fetch()
+    assert sorted(seen["calls"]) == list(range(1, 8))
+    assert seen["peak"] == 4
+    assert all(item_of(view, "repo-a", n).events == (PrEvent(COMMENT, WHEN),) for n in range(1, 8))
+    await src.fetch()  # all cached: nothing refetched
+    assert len(seen["calls"]) == 7
+
+
+async def test_concurrent_activity_failure_gives_none_and_is_not_cached():
+    fake = FakeBitbucket()
+    many_prs(fake, range(1, 6))
+    src, _ = make(fake)
+    seen = watch_activity(src, fail={3: BitbucketError("nope", status=500)})
+    view = await src.fetch()
+    assert item_of(view, "repo-a", 3).events is None
+    assert item_of(view, "repo-a", 4).events == (PrEvent(COMMENT, WHEN),)
+    await src.fetch()
+    assert seen["calls"].count(3) == 2 and seen["calls"].count(4) == 1
+
+
+async def test_concurrent_activity_429_still_stops_the_poll():
+    fake = FakeBitbucket()
+    many_prs(fake, range(1, 6))
+    fake.data["prs"]["repo-b"] = [{**pr(), "id": 9}]
+    src, _ = make(fake)
+    seen = watch_activity(src, fail={2: BitbucketError("slow down", status=429, retry_after=60)})
+    with pytest.raises(BitbucketError) as ei:
+        await src.fetch()
+    assert ei.value.status == 429
+    assert 9 not in seen["calls"]
     assert not any(p.startswith(REPO_B) for _, p in fake.requests)
 
 
