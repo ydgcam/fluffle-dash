@@ -6,6 +6,10 @@
   `(waiting)` (yellow, a guess that the last message asked something) and idle (grey). A new `for` column, left of
   `age`, says how long the session has been in that state.
 - Inside a tk flow the state shows the skill and step, e.g. `start·7 plan` (needs tk 0.2.0).
+- A session held on a permission prompt clears as soon as the approved call starts, where Claude Code records that
+  (the tmux mark stays `held` until the call finishes). An input prompt with no tool call behind it shows as
+  `(held) input`.
+- `enter` on a held session in the `!` list goes to it as `enter` on the sessions panel does.
 - The "need you" badge no longer counts idle tmux windows. It counts held sessions (inside tmux or not), held
   fluffle requests, and what other people did on your PRs and the ones you review. Your own pushes and replies no
   longer count.
