@@ -80,3 +80,48 @@ steps_of() {
     run grep -F '▸ tk' "$(skill_file wt-serve)"
     [ "$status" -eq 1 ]
 }
+
+# The holds the flows are known by, spelled as glance will show them.
+named_holds_of() {
+    case "$1" in
+        start-ticket) printf '%s\n' "approve the spec" "approve the plan" "approve the brief" \
+            "decide on the review findings" "go-ahead to push and open the PR" ;;
+        resume-ticket) echo "pick where to jump in" ;;
+        create-ticket) echo "approve the draft" ;;
+        pr-assist) echo "review the plan" ;;
+        review-pr) echo "say whether to post the review" ;;
+    esac
+}
+
+@test "every flow skill spells its named holds" {
+    local skill need
+    for skill in $FLOW_SKILLS; do
+        while IFS= read -r need; do
+            crumbs "$skill" | grep -qxF "▸ tk $skill · held · $need" || { echo "$skill: no hold: $need"; false; }
+        done <<< "$(named_holds_of "$skill")"
+    done
+}
+
+@test "every stop section prints done" {
+    local skill section
+    for skill in $FLOW_SKILLS; do
+        section="$(awk '/^## / { inside = /^## When to stop the whole flow/ } inside' "$(skill_file "$skill")")"
+        if [ -z "$section" ]; then
+            case "$skill" in
+                start-ticket | resume-ticket) echo "$skill: no stop section"; false ;;
+                *) continue ;;
+            esac
+        fi
+        echo "$section" | grep -qF "▸ tk $skill · done" || { echo "$skill: stop section has no done line"; false; }
+    done
+}
+
+# A held line printed before the question isn't the reply's last line, so glance would not see the hold.
+@test "no instruction puts the held line ahead of the question" {
+    local skill
+    for skill in $FLOW_SKILLS; do
+        run grep -nE 'Before (asking|stopping|waiting|prompting|each)|End (this phase.s reply|the summary) with' \
+            "$(skill_file "$skill")"
+        [ "$status" -eq 1 ] || { echo "$skill: $output"; false; }
+    done
+}

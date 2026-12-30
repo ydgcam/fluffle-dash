@@ -16,8 +16,8 @@ subagents via the `Agent` tool; the main session resolves the inputs
 Invoked as `/review-pr <PR URL>`, e.g.
 `/review-pr https://github.com/<owner>/<repo>/pull/42` or
 `/review-pr https://bitbucket.org/<workspace>/<repo>/pull-requests/7`.
-If the URL is missing, ask for it before doing anything else. Before
-asking, print `▸ tk review-pr · held · give me the PR URL`. Links to
+If the URL is missing, ask for it before doing anything else. End the message that asks
+with `▸ tk review-pr · held · give me the PR URL` (its last line, after the question). Links to
 a PR's sub-pages (`/files`, `/diff`, `/commits/<sha>`) and links with a
 query or `#fragment` are fine; they're reduced to the PR itself.
 
@@ -85,7 +85,7 @@ Print: `▸ tk review-pr · 0 resolve`
    "${CLAUDE_PLUGIN_ROOT}/bin/pr-url" parse "<URL>"
    ```
 
-   Exit 64 → show the expected forms and stop. Print `▸ tk review-pr · done`. Otherwise keep `host`,
+   Exit 64 → show the expected forms, print `▸ tk review-pr · done` and stop. Otherwise keep `host`,
    `owner`, `repo`, `number`, the canonical `url`, and `remote`. Use
    the canonical URL from here on.
 
@@ -98,8 +98,9 @@ Print: `▸ tk review-pr · 0 resolve`
 
    `PROFILE` → announce it; `AMBIGUOUS`/`NONE` → list profiles
    (`"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" list`) and ask. If the profile's `pr_host`
-   isn't the URL's `host`, say so and ask. Before asking, print
-   `▸ tk review-pr · held · say which profile applies` or `▸ tk review-pr · held · confirm the PR host`. Collect `pr_host`, `tracker`,
+   isn't the URL's `host`, say so and ask. End the message that asks
+   with `▸ tk review-pr · held · say which profile applies` or `▸ tk review-pr · held · confirm the PR host`
+   (its last line, after the question). Collect `pr_host`, `tracker`,
    `me`, `repo_roots` and `ticket_pattern` (via `"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" get`),
    the notes (`"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" notes <name>`), and the adapter
    paths `${CLAUDE_PLUGIN_ROOT}/ticket-kit/adapters/<pr_host>.md` and
@@ -116,8 +117,8 @@ Print: `▸ tk review-pr · 0 resolve`
    Several → list them and ask. None → ask for the path; if the user
    has no clone, offer a diff-only review (Phase 1 skips the worktree,
    and Phase 2 reviewers work from the diff and say so).
-   Before asking, print `▸ tk review-pr · held · pick the clone` or
-   `▸ tk review-pr · held · give the clone path or accept a diff-only review`.
+   End the message that asks with `▸ tk review-pr · held · pick the clone` or
+   `▸ tk review-pr · held · give the clone path or accept a diff-only review` (its last line, after the question).
 
 4. Settle the names used below: `<slug>` is `<repo>-<number>`;
    `docs` is `<repo_path>/.claude/docs/` (create it if missing);
@@ -144,7 +145,8 @@ Print: `▸ tk review-pr · 0 resolve`
 
    Exit 1 (not ignored) → say so and ask where the review should go
    before Phase 1.
-   Before asking, print `▸ tk review-pr · held · say where the review should go`.
+   End the message that asks with `▸ tk review-pr · held · say where the review should go` (its last line,
+   after the question).
 
 6. List the instruction files (section 4 of `workspace.md`) from
    `repo_path` and its parent directories, plus the user's global
@@ -238,7 +240,7 @@ Spawn one `general-purpose` subagent with roughly this brief:
 > ```
 
 Wait for it. If it stopped (not open, own PR, fetch failed), tell the
-user what it found and stop. Print `▸ tk review-pr · done`.
+user what it found, print `▸ tk review-pr · done` and stop.
 
 ---
 
@@ -456,9 +458,6 @@ Print, in the main session:
   them when done: `"${CLAUDE_PLUGIN_ROOT}/bin/wt-serve" down <service> <worktree>` if served,
   then `git -C <repo_path> worktree remove <worktree>`
 
-End this phase's reply with `▸ tk review-pr · held · say whether to post the review`. Print it again whenever you stop
-for that answer.
-
 Then ask one question: post the drafted comments (N inline + the
 summary) to the PR as comments, or leave them as a draft? The user
 may edit the doc first. If `<service>` is set, the PR isn't a fork and
@@ -466,6 +465,10 @@ it isn't served yet, also offer to serve it so they can click through:
 `"${CLAUDE_PLUGIN_ROOT}/bin/wt-serve" up <service> <worktree> --slug pr-<number>`. Run that
 only on their yes, and when it's up, remind them it uses the shared
 database.
+
+End the message that asks with `▸ tk review-pr · held · say whether to post the review` (its last line, after
+the question). Do the same
+whenever you stop for that answer again.
 
 ## Phase 5 — posting (only on the user's yes)
 

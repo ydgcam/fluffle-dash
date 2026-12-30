@@ -8,7 +8,8 @@ description: Turn a plain-language feature or bug description into a succinct ti
 Invoked as `/create-ticket <description>`. The description can be
 anything from one line to a pasted chat thread. If it's missing, ask
 for it before doing anything else.
-Before asking, print `▸ tk create-ticket · held · describe what to ticket`.
+End the message that asks with `▸ tk create-ticket · held · describe what to ticket` (its last line, after the
+question).
 
 Platform calls are named as **operations**; their contract is
 `${CLAUDE_PLUGIN_ROOT}/ticket-kit/operations.md` and the adapters say how to
@@ -47,7 +48,8 @@ There's no ticket ID yet, so resolve from where you are:
   `"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" resolve --ticket "<something shaped like their ticket
   IDs>"` only when that's unambiguous; otherwise list profiles
   (`"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" list`) and ask.
-  Before asking, print `▸ tk create-ticket · held · say which profile applies`.
+  End the message that asks with `▸ tk create-ticket · held · say which profile applies` (its last line, after
+  the question).
 
 Load the fields (`tracker`, `me`, `status_claimed`, `repo_roots`), the
 notes (`"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" notes <name>`), and the tracker adapter from
@@ -74,7 +76,8 @@ Print: `▸ tk create-ticket · 2 project`
 If none of those settle it, or two are plausible, ask. Verify with
 `list_projects_and_types` rather than trusting a mapping — never guess
 a key or repo.
-Before asking, print `▸ tk create-ticket · held · say which project or repo`.
+End the message that asks with `▸ tk create-ticket · held · say which project or repo` (its last line, after
+the question).
 
 **Type.** Bug when the description reports broken existing behavior;
 otherwise a feature/story (or a task for chores with no user-facing
@@ -105,14 +108,16 @@ thorough — say what needs done, not how to build it.
 Do not fabricate repro steps, error messages, or acceptance criteria
 the description doesn't support. If something essential is missing
 (e.g. a bug with no observable symptom), ask instead of filling it in.
-Before asking, print `▸ tk create-ticket · held · fill in the missing details`.
-
-Before stopping at this checkpoint, print `▸ tk create-ticket · held · approve the draft`. If they drop the ticket, print
-`▸ tk create-ticket · done`.
+End the message that asks with `▸ tk create-ticket · held · fill in the missing details` (its last line, after
+the question).
 
 **Checkpoint:** show the user where it goes (project key or repo), the
 type or label, summary, and description, then **stop and wait** for
 approval or edits. Revise until they approve.
+
+End the message that asks with `▸ tk create-ticket · held · approve the draft` (its last line, after the
+question). If they drop the ticket, print
+`▸ tk create-ticket · done`.
 
 ## Step 4 — Create, assign, board or sprint, claim
 
@@ -135,8 +140,11 @@ the ticket already exists — report its ID, what succeeded, and what
 didn't, and ask whether to continue. Don't retry blindly and never
 create a second ticket to recover.
 
-Before asking about an unreachable status, print `▸ tk create-ticket · held · pick the status to move to`. Before asking whether
-to continue after a failed call, print `▸ tk create-ticket · held · say whether to continue`. If creation itself failed, print
+End the message that asks about an unreachable status with
+`▸ tk create-ticket · held · pick the status to move to`, and the one that
+asks whether to continue after a failed call with `▸ tk create-ticket · held · say whether to continue` (its
+last line, after the
+question). If creation itself failed, print
 `▸ tk create-ticket · done`.
 
 Confirm in one line, e.g.

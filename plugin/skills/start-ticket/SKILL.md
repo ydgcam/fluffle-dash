@@ -15,7 +15,7 @@ Invoked as `/start-ticket <TICKET>` (e.g. `/start-ticket ABC-493`,
 missing, ask for it before doing anything else. Preserve the exact
 casing and prefix the user typed — it becomes part of the branch name.
 
-Before asking for a missing ticket, print `▸ tk start-ticket · held · give me the ticket ID`.
+End the message that asks with `▸ tk start-ticket · held · give me the ticket ID` (its last line, after the question).
 
 Platform calls are named as **operations** (`fetch_ticket`,
 `assign_me`, `set_status`, `open_pr`, …). Their contract is
@@ -72,7 +72,8 @@ Run:
   the `<name>` profile").
 - `AMBIGUOUS …` or `NONE` — show the candidates (`"${CLAUDE_PLUGIN_ROOT}/bin/ticket-profile" list`)
   and ask which profile applies. Don't guess.
-  Before asking, print `▸ tk start-ticket · held · say which profile applies`.
+  End the message that asks with `▸ tk start-ticket · held · say which profile applies` (its last line, after
+  the question).
 
 Then load, and keep for the rest of the flow:
 
@@ -117,7 +118,7 @@ Show what you found (or didn't) and ask. Don't guess a nearby ID by
 fuzzy-matching — the user knows their tickets better than the search
 does.
 
-Before asking, print `▸ tk start-ticket · held · confirm the ticket ID`.
+End the message that asks with `▸ tk start-ticket · held · confirm the ticket ID` (its last line, after the question).
 
 ### Claim the ticket — assign to me, move to the claimed status
 
@@ -136,7 +137,7 @@ Confirm both in one line (e.g. "assigned to you, moved To Do → In
 Progress"). If either call fails, surface the error and ask whether to
 continue without it; don't retry blindly.
 
-Before each of these questions, print its held line:
+End the message that asks each of these questions with its held line (its last line, after the question):
 
 - reassigning: `▸ tk start-ticket · held · say whether to reassign the ticket`
 - choosing a status: `▸ tk start-ticket · held · pick the status to move to`
@@ -156,14 +157,16 @@ Order of resolution:
    repo), find its local clone under `repo_roots`. If there's no clone,
    offer to clone it into `repo_roots` with `gh repo clone` and wait for
    a yes.
-   Before waiting, print `▸ tk start-ticket · held · say whether to clone the repo`.
+   End the message that asks with `▸ tk start-ticket · held · say whether to clone the repo` (its last line,
+   after the question).
 3. Otherwise, per the profile notes: they say how tickets map to repos
    (e.g. prefix hints). Use the ticket's project, components and
    description too. Verify the directory actually exists — don't trust
    a mapping blindly.
 4. If two directories are plausible, or none obviously matches, ask
    the user which repo to work in.
-   Before asking, print `▸ tk start-ticket · held · say which repo to work in`.
+   End the message that asks with `▸ tk start-ticket · held · say which repo to work in` (its last line, after
+   the question).
 
 `cd` into the repo. If you landed in one of its worktrees, that's
 fine: Step 3 works from the main checkout either way.
@@ -186,7 +189,9 @@ The outcome is one of:
   `git -C <workspace> status --short`), and ask whether to continue
   there (the `/resume-ticket` flow, from its Step 5) or start over on a
   new branch with a different slug.
-  Before asking, print `▸ tk start-ticket · held · continue this branch or start over`.
+  End the message that asks with `▸ tk start-ticket · held · continue this branch or start over` (its last
+  line, after the question).
+  If they continue there, follow resume-ticket's breadcrumb rules from there.
 - **The main checkout is busy** (uncommitted or untracked changes, or
   another branch checked out): leave it exactly as it is. Step 4
   creates a ticket worktree instead.
@@ -200,7 +205,7 @@ to make room. Another session or the user may be partway through that
 work. If the user asks for one of those moves anyway, show the real
 diff first (`git diff`, plus `git diff --staged` if anything is
 staged), and confirm a reset once more as a big, hard-to-undo step.
-Before asking for that confirmation, print `▸ tk start-ticket · held · confirm the reset`.
+End the message that asks with `▸ tk start-ticket · held · confirm the reset` (its last line, after the question).
 
 | Excuse | Reality |
 |---|---|
@@ -248,7 +253,8 @@ repo whose default branch isn't the profile's `base_branch` — stop and
 surface it. Step 3's cleanup should have caught the uncommitted case;
 a failure here means something's off and the user needs to weigh in
 before you create the branch.
-Before stopping, print `▸ tk start-ticket · held · check the base branch checkout`.
+End the message that asks with `▸ tk start-ticket · held · check the base branch checkout` (its last line,
+after the question).
 
 Then bring the base branch up to date so the new branch starts from
 current code, not a stale local snapshot:
@@ -260,7 +266,7 @@ git pull --ff-only
 Announce this before running — a `pull` on a stale working copy can
 still surprise, even fast-forward-only. If it fails (diverged local
 base, no upstream configured), stop and ask; don't force it.
-Before asking, print `▸ tk start-ticket · held · resolve the failed pull`.
+End the message that asks with `▸ tk start-ticket · held · resolve the failed pull` (its last line, after the question).
 
 ### The branch name
 
@@ -289,7 +295,8 @@ the user and ask whether to switch to it (they were probably already
 partway into this ticket) or pick a different slug. If they switch
 to the existing branch, you're done with this step — do NOT re-run the
 base checkout afterward; that would undo their intent.
-Before asking about an existing branch, print `▸ tk start-ticket · held · switch to the branch or pick another slug`.
+End the message that asks with `▸ tk start-ticket · held · switch to the branch or pick another slug` (its
+last line, after the question).
 
 ### Rationalizations to reject
 
@@ -427,12 +434,12 @@ The spec should cover: the problem in plain terms, the change being
 made, files touched, behavior before/after, edge cases, and any test
 strategy. Working-doc scale, not committee-doc scale.
 
-Before stopping at this checkpoint, print `▸ tk start-ticket · held · approve the spec`.
-
 **Checkpoint:** show the user the spec path and ask them to read it.
 Wait for approval or edits before moving on. Do not proceed to
 planning on your own read-through — the spec is where scope is agreed
 on, and the user has veto power.
+
+End the message that asks with `▸ tk start-ticket · held · approve the spec` (its last line, after the question).
 
 ---
 
@@ -448,13 +455,13 @@ plan should be concrete enough to execute without further design work.
 Save the plan next to the spec, following the same convention
 (e.g. `spec-1.md` → `plan-1.md`, or `<TICKET>-plan.md`).
 
-Before stopping at this checkpoint, print `▸ tk start-ticket · held · approve the plan`.
-
 **Checkpoint:** show the plan and ask the user to review it. Wait for
 approval or edits before executing. If they push back on scope or
 approach, revise — but if their pushback would break something you
 have real reason to believe matters, say so and defend the plan.
 Agreeing to a wrong plan just to be agreeable helps nobody.
+
+End the message that asks with `▸ tk start-ticket · held · approve the plan` (its last line, after the question).
 
 ---
 
@@ -484,7 +491,8 @@ Suggest a short commit message. Wait for explicit "commit" (or "yes",
 "go ahead", etc.) before running `git commit`. Repeat this cycle
 until the plan is done.
 
-Before each commit question, print `▸ tk start-ticket · held · say whether to commit`.
+End each message that asks about committing with `▸ tk start-ticket · held · say whether to commit` (its last
+line, after the question).
 
 ---
 
@@ -533,13 +541,13 @@ user to sanity-check before code moves.
 
 ### 6b.3 — Checkpoint
 
-Before stopping at this checkpoint, print `▸ tk start-ticket · held · approve the brief`.
-
 Show the brief and ask the user to approve the approach. Wait for a
 clear go. If they push back on root cause, fix, or blast radius,
 revise — and if they're heading somewhere you have real reason to
 believe is wrong, defend the current read rather than nod along. The
 streamlined path shortens ceremony, not conviction.
+
+End the message that asks with `▸ tk start-ticket · held · approve the brief` (its last line, after the question).
 
 ### 6b.4 — Implement
 
@@ -556,7 +564,7 @@ there's no plan doc.
 Halt when the fix + test are done and green. Show `git status` and
 offer diffs. Wait for explicit "commit" before running `git commit`.
 The "never commit unless asked" rule still applies.
-Before waiting, print `▸ tk start-ticket · held · say whether to commit`.
+End the message that asks with `▸ tk start-ticket · held · say whether to commit` (its last line, after the question).
 
 Then continue to Step 9 for the review pass.
 
@@ -601,13 +609,14 @@ ticket as done. Order matters:
    doubt, run it; a spurious clean report is cheaper than a missed
    finding.
 
-Before stopping at this checkpoint, print `▸ tk start-ticket · held · decide on the review findings`.
-
 **Checkpoint:** surface the findings from each review in one place and
 ask the user which to act on. Fixes flow through the normal
 implement-then-ask-to-commit rhythm from Step 8. Don't mark the ticket
 done on your own read of the reviews — the user decides what's a
 must-fix vs. a defer.
+
+End the message that asks with `▸ tk start-ticket · held · decide on the review findings` (its last line,
+after the question).
 
 ---
 
@@ -621,7 +630,8 @@ nothing is pushed or opened without an explicit go.
 
 1. If there are uncommitted changes, stop and ask about them first
    (same rule as everywhere: no commit without the word).
-   Before asking, print `▸ tk start-ticket · held · say what to do with uncommitted changes`.
+   End the message that asks with `▸ tk start-ticket · held · say what to do with uncommitted changes` (its
+   last line, after the question).
 2. Check for an existing PR with `find_pr` in **existence check** mode (zero is normal — carry on). If one is already open for
    this ticket, show it and skip to step 5 below — don't open a second.
 3. Draft the PR:
@@ -633,13 +643,14 @@ nothing is pushed or opened without an explicit go.
      say (on GitHub, end with `Closes #<number>`).
    - Professional tone — it's team- or public-visible.
 
-Before stopping at this checkpoint, print `▸ tk start-ticket · held · go-ahead to push and open the PR`.
-
 **Checkpoint:** show the branch, the commits that will go up
 (`git log --oneline <base_branch>..HEAD`), the target branch, and the
 drafted title and body. Ask for an explicit go. Revise on edits.
 Declining is fine — the flow ends here.
 If they decline, print `▸ tk start-ticket · done`.
+
+End the message that asks with `▸ tk start-ticket · held · go-ahead to push and open the PR` (its last line,
+after the question).
 
 4. On the go: `git push -u origin <branch>`, then `open_pr` with the
    repo, branch, `base_branch`, title and body. Report the PR URL.

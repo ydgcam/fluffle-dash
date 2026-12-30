@@ -14,7 +14,7 @@ analysis phase run in parallel.
 Invoked as `/pr-assist <TICKET>` (e.g. `/pr-assist ABC-917`,
 `/pr-assist #12`). The ticket is the input. If missing, ask for it
 before doing anything else — preserve the exact casing and prefix.
-Before asking, print `▸ tk pr-assist · held · give me the ticket ID`.
+End the message that asks with `▸ tk pr-assist · held · give me the ticket ID` (its last line, after the question).
 
 Platform calls are named as **operations**; their contract is
 `${CLAUDE_PLUGIN_ROOT}/ticket-kit/operations.md` and the adapters say how to
@@ -55,7 +55,7 @@ Print: `▸ tk pr-assist · 0 profile`
 ```
 
 `PROFILE` → announce it; `AMBIGUOUS`/`NONE` → list profiles and ask.
-Before asking, print `▸ tk pr-assist · held · say which profile applies`.
+End the message that asks with `▸ tk pr-assist · held · say which profile applies` (its last line, after the question).
 Collect, to pass into the subagents:
 
 - `pr_host`, `tracker`, `me`, `status_review`, `base_branch` (via
@@ -78,7 +78,8 @@ and the profile, settle before Phase 1:
   the parent of `git rev-parse --path-format=absolute --git-common-dir`.
   Docs (inventory, plan) always go under `repo_path`. If there's no
   local clone, ask.
-  Before asking, print `▸ tk pr-assist · held · say where the local clone is`.
+  End the message that asks with `▸ tk pr-assist · held · say where the local clone is` (its last line, after
+  the question).
 - the ticket's current status, for the review-status move after
   Phase 1.
 - the instruction files: list the CLAUDE.md and AGENTS.md files that
@@ -193,9 +194,10 @@ Wait for this subagent to return. If it found several PRs, ask the user
 which one and re-dispatch with that choice. Then read the printed counts
 and the inventory path — you'll pass the path into phase 2.
 
-Before asking which PR, print `▸ tk pr-assist · held · pick which PR to plan for`. If it found only merged PRs,
-ask whether to plan for one and first print `▸ tk pr-assist · held · say whether to plan for the merged PR`. If no
-PR can be found, print `▸ tk pr-assist · done`.
+End the message that asks which PR with `▸ tk pr-assist · held · pick which PR to plan for` (its last line,
+after the question). If
+it found only merged PRs, ask whether to plan for one, and end that message with
+`▸ tk pr-assist · held · say whether to plan for the merged PR`. If no PR can be found, print `▸ tk pr-assist · done`.
 
 ## Phase 1b — pick the workspace (orchestrator)
 
@@ -232,7 +234,8 @@ and how far it is from the PR head.
 **Review status.** Once a PR is confirmed open, if `status_review` is
 set and the ticket isn't there yet, move it with the tracker adapter's
 `set_status` (never backward without asking) and say so in one line.
-Before asking, print `▸ tk pr-assist · held · say whether to move the ticket`.
+End the message that asks with `▸ tk pr-assist · held · say whether to move the ticket` (its last line, after
+the question).
 
 ---
 
@@ -443,11 +446,12 @@ subagent):
 - one line naming the top group / top item the user should look at
   first
 
+End the message that carries the summary with `▸ tk pr-assist · held · review the plan` (its last line). When
+the user replies,
+the flow is over: start that reply with `▸ tk pr-assist · done`.
+
 Then stop. That's the whole skill. Do **not** start executing the
 plan, do **not** offer to; the user drives from here.
-
-End the summary with `▸ tk pr-assist · held · review the plan`. When the user replies, the flow is over: start that reply
-with `▸ tk pr-assist · done`.
 
 ---
 
