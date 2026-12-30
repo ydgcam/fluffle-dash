@@ -502,6 +502,22 @@ def test_tail_call_started_records_when_the_pending_call_began(tmp_path):
     assert tail.oldest == _epoch(0)
 
 
+def _untimed(entry: dict) -> dict:
+    return {k: v for k, v in entry.items() if k != "timestamp"}
+
+
+def test_tail_pending_without_a_timestamp_takes_the_final_texts(tmp_path):
+    tail = compat.read_tail(_jsonl(
+        tmp_path, _user(0, "go"), _say(1, "running tests"), _untimed(_say(2, _use("t1", command="pytest"))),
+    ))
+    assert tail.pending == compat.PendingTool("Bash", "pytest", _epoch(1))
+
+
+def test_tail_pending_without_any_time_is_skipped(tmp_path):
+    tail = compat.read_tail(_jsonl(tmp_path, _user(0, "go"), _untimed(_say(2, _use("t1", command="pytest")))))
+    assert tail.pending is None
+
+
 def test_tail_tool_result_and_meta_do_not_start_a_turn(tmp_path):
     tail = compat.read_tail(_jsonl(
         tmp_path,

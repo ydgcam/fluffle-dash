@@ -247,6 +247,13 @@ def test_collect_counts_only_held_sessions():
     assert got == [needs.Need("session", "hoppy: (held) start·7 plan", "sess-h")]
 
 
+def test_collect_labels_a_session_as_the_sessions_pane_does():
+    held = SessionState(HELD, "(held) question", None)
+    rows = [row("", held, sid="abcdef1234567890"), row("hop\x07py", held, sid="sess-h")]
+    got = needs.collect(needs.Raw(None), rows, [], {}, NeedsConfig())
+    assert [n.label for n in got] == ["abcdef12: (held) question", "hoppy: (held) question"]
+
+
 def test_collect_all_three_kinds_in_order():
     seen = needs.seed({}, [item(1), item(2, changes=True), item(3, authored=False)])
     items = [item(1, updated=T0 + timedelta(minutes=1), events=(after(1),)), item(2, changes=True),
