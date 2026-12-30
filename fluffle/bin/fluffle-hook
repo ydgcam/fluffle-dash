@@ -46,8 +46,9 @@ record_held() {
     [ -n "$sid_ok" ] || return 0
     (umask 077 && mkdir -p "$held") 2> /dev/null || return 0
     tmp="$(mktemp "$held/.tmp.XXXXXX" 2> /dev/null)" || return 0
-    { date +%s && printf '%s\n' "${prompt#+}"; } > "$tmp" && mv -f "$tmp" "$held/$sid" 2> /dev/null ||
+    if ! { { date +%s && printf '%s\n' "${prompt#+}"; } > "$tmp" && mv -f "$tmp" "$held/$sid" 2> /dev/null; }; then
         rm -f "$tmp"
+    fi
 }
 clear_held() {
     # a glob test first: with nothing held, no payload is read and jq never runs
