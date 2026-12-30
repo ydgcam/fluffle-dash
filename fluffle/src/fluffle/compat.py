@@ -419,6 +419,8 @@ BREADCRUMB_RE = re.compile(
     r"^▸ tk (?P<skill>[\w-]+) · "
     r"(?:(?P<held>held) · (?P<need>\S.*?)|(?P<done>done)|(?P<step>\d[\w.]*) (?P<label>\S.*?))[ \t]*$", re.M)
 _FENCE_RE = re.compile(r"^\s*(`{3,})([^`]*)$")
+# Markdown a reply may put around a whole breadcrumb line: one pair of backticks or of `**`.
+_WRAPPED_RE = re.compile(r"^(?:`(?P<code>▸ [^`]*)`|\*\*(?P<bold>▸ .*?)\*\*)[ \t]*$")
 
 # User-role text that doesn't start a turn. Unlike _NOISE_PREFIXES, wakes, task notifications and skill or prompt
 # commands (`<command-message>` first) do: the session works on them. A local command such as /mcp (`<command-name>`
@@ -448,10 +450,16 @@ def unfenced_lines(text: str):
             yield line
 
 
+def breadcrumb_match(line: str) -> re.Match | None:
+    """BREADCRUMB_RE's match of one line, which may be wrapped whole in one pair of backticks or `**`."""
+    wrapped = _WRAPPED_RE.match(line)
+    return BREADCRUMB_RE.match(wrapped["code"] or wrapped["bold"] if wrapped else line)
+
+
 def breadcrumbs(text: str) -> list[Breadcrumb]:
-    """The breadcrumb lines in `text`, in order, skipping any quoted inside a ``` fence."""
+    """The breadcrumb lines in `text`, in order, skipping any quoted inside a ``` fence or mentioned mid-line."""
     return [Breadcrumb(m["skill"], m["step"] or "", m["need"] or m["label"] or "", bool(m["held"]), bool(m["done"]))
-            for line in unfenced_lines(text) if (m := BREADCRUMB_RE.match(line))]
+            for line in unfenced_lines(text) if (m := breadcrumb_match(line))]
 
 
 def final_hold(text: str) -> Breadcrumb | None:

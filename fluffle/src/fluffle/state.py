@@ -38,7 +38,7 @@ def step_label(b: compat.Breadcrumb | None) -> str:
 def looks_like_question(text: str) -> bool:
     """Whether a turn's closing text leaves something for the operator to answer. Code, links and breadcrumbs don't
     count. Errs towards True."""
-    prose = "\n".join(line for line in compat.unfenced_lines(text) if not compat.BREADCRUMB_RE.match(line))
+    prose = "\n".join(line for line in compat.unfenced_lines(text) if not compat.breadcrumb_match(line))
     prose = _URL_RE.sub("", _CODE_SPAN_RE.sub("", prose)).strip()
     if "?" in prose:
         return True
