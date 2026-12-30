@@ -13,7 +13,10 @@
 - `fluffle setup` adds a `PreToolUse` hook matched to `Bash` (`fluffle-hook shell`). Rerun it on each machine after
   upgrading; it adds only what's missing.
 - New `fluffle.state` (`derive_state`, `looks_like_question`) and `compat.read_tail()`, `breadcrumbs()` and
-  `read_held()`, which glance's session states are built on.
+  `read_held()`, which glance's session states are built on. `read_tail()` reads Claude Code's `call-started` lines,
+  so a permission record stops counting once the approved call starts; a record with no pending tool call that is
+  newer than the transcript reads as held on input. A breadcrumb line may be wrapped whole in backticks or bold, and
+  a local slash command such as `/mcp` doesn't start a turn.
 - New `fluffle.worksite`: one resolver for the checkout a session works in now, from its own and its subagents'
   edits, commits and test runs, else the ticket it was started for. The orphan digests take repo, branch, directory
   and ticket from it instead of the launch directory, and no longer read ticket keys out of touched paths. The

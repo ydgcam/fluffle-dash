@@ -80,7 +80,7 @@ This puts `fluffle`, `fluffle-hook`, `fluffled`, `fluffle-mcp` and `fluffle-trus
 
 The hooks track every Claude Code session, fluffle member or not.
 
-**Held record.** An input-needing notification (a permission prompt, an MCP elicitation dialog, an agent asking for input) writes `~/.local/state/fluffle/held/<session id>`. The next tool result or prompt, Stop and SessionEnd remove it. glance shows the session as held while the record is newer than a tool call that has no result yet. An idle reminder doesn't count. Approving a prompt fires no hook, so the record stays until the approved tool call finishes.
+**Held record.** An input-needing notification (a permission prompt, an MCP elicitation dialog, an agent asking for input) writes `~/.local/state/fluffle/held/<session id>`. The next tool result or prompt, Stop and SessionEnd remove it. glance shows the session as held while the record is newer than a tool call that has no result yet and hasn't started running, or, with no such call, newer than everything in the transcript (`(held) input`). An idle reminder doesn't count. Approving a prompt fires no hook, so the record stays until the approved tool call finishes, but glance stops counting it once the transcript shows the call started (Claude Code's `call-started` line; older releases don't write one).
 
 **tmux mark.** Inside tmux the session's window option `@claude_state` holds its state, for a status bar or tab colour to read. It is unset when the session is idle.
 
