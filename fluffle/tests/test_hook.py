@@ -237,6 +237,11 @@ def test_stop_state_question_is_waiting(tmp_path):
     assert hook.stop_state({"transcript_path": path}, sleep=_never_sleep) == "waiting"
 
 
+def test_stop_state_question_before_a_blank_text_block_is_waiting(tmp_path):
+    path = _transcript(tmp_path, _user(0, "go"), _say(1, "Should I push it?"), _say(2, "\n\n"))
+    assert hook.stop_state({"transcript_path": path}, sleep=_never_sleep) == "waiting"
+
+
 def test_stop_state_plain_reply_is_none(tmp_path):
     path = _transcript(tmp_path, _user(0, "go"), _say(1, "Done: the tests pass."))
     assert hook.stop_state({"transcript_path": path}, sleep=_never_sleep) is None

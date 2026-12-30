@@ -547,7 +547,7 @@ def read_tail(path: Path, cap: int = TRANSCRIPT_CAP) -> Tail:
                 prev_step = prev_step or latest
                 continue
             step = step or latest
-            if text and not final_text:
+            if text.strip() and not final_text:
                 final_text, final_at = text, at
             for block in reversed(blocks):
                 if pending or block.get("type") != "tool_use":
