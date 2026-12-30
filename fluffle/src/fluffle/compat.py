@@ -24,9 +24,11 @@ change in any release:
   --setting-sources "" --no-session-persistence` takes its prompt on stdin, runs with no tools and saves no
   transcript, and `--output-format json` prints one object with the text in `result` (print_result_text).
 
-Each touchpoint has a fixture test (tests/test_compat.py) built from a scrubbed real sample (the exception is
-claude-transcript-orphan.jsonl, hand-built in the shape the peek skill reads), and `glance doctor` reports the running
-Claude Code version against TESTED_WITH. When Claude Code changes one of these, this module and its fixtures are what
+Most touchpoints have a fixture test (tests/test_compat.py) built from a scrubbed real sample. The rest are
+hand-built: claude-transcript-orphan.jsonl, in the shape the peek skill reads; read_tail's turns, written in the tests
+(claude-transcript-call-started.jsonl takes only its field names from a real line, with placeholder values); and the
+Notification payload bin/fluffle-hook reads, written in tests/fluffle.bats. `glance doctor` reports the running Claude
+Code version against TESTED_WITH. When Claude Code changes one of these, this module and its fixtures are what
 changes.
 """
 

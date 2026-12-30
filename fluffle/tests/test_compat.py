@@ -19,6 +19,13 @@ def fixture(name: str):
     return (FIX / name).read_text()
 
 
+def test_module_doc_names_the_touchpoints_without_a_real_sample():
+    fixtures = next(" ".join(p.split()) for p in compat.__doc__.split("\n\n") if "fixture test" in p)
+    assert not fixtures.startswith("Each touchpoint")
+    for name in ("claude-transcript-orphan.jsonl", "read_tail", "Notification payload"):
+        assert name in fixtures, name
+
+
 # --- claude agents --json -----------------------------------------------------------------------------------------
 
 
